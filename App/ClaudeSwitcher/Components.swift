@@ -120,6 +120,29 @@ struct ResetsBadge: View {
     }
 }
 
+/// The claude.ai pages an account opens at in Chrome, signed in as it.
+struct ChromeMenuItems: View {
+    @Environment(AppModel.self) private var model
+    let account: Account
+
+    var body: some View {
+        let ready = model.chromeApp != nil && model.hasSignIn(account)
+        Button("Manage Subscription in Chrome") { Task { await model.openInChrome(account, page: .billing) } }
+            .disabled(!ready)
+        Button("Usage in Chrome") { Task { await model.openInChrome(account, page: .usage) } }
+            .disabled(!ready)
+        Button("Open claude.ai in Chrome") { Task { await model.openInChrome(account, page: .home) } }
+            .disabled(!ready)
+        Divider()
+        if model.chromeApp == nil {
+            Text("Google Chrome isn't installed")
+        } else {
+            // The window shares this account's sign-in with Claude.
+            Text("Logging out there signs this account out of Claude too")
+        }
+    }
+}
+
 /// What a limit reset refills, in a few words.
 func resetKind(_ grant: LimitResets.Grant) -> String {
     if grant.givesBackWeekly { return String(localized: "Fable reset") }

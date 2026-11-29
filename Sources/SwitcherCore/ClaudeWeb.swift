@@ -80,6 +80,21 @@ public struct ClaudeWeb: Sendable {
         var value: String
     }
 
+    /// A claude.ai cookie with what a browser needs to keep it as it was.
+    public struct BrowserCookie: Sendable, Equatable {
+        public var name: String
+        public var value: String
+        /// `.claude.ai` for the whole site, `claude.ai` for a cookie of that host only.
+        public var host: String
+        public var path: String
+        public var secure: Bool
+        public var httpOnly: Bool
+        /// Chromium's `samesite` column: -1 unspecified, 0 none, 1 lax, 2 strict.
+        public var sameSite: Int
+        /// Nil for a cookie that ends with the browser session.
+        public var expires: Date?
+    }
+
     // MARK: - Workspaces
 
     /// The account's workspaces with a plan Claude Code runs on, from
@@ -162,9 +177,15 @@ public struct ClaudeWeb: Sendable {
         try cookies(in: store, storage: storage).first { $0.name == name }?.value
     }
 
-    /// The claude.ai cookies, decrypted. Chromium prefixes each value with a
-    /// SHA-256 of its host from cookie database version 24 on.
+    /// The claude.ai cookies, decrypted.
     static func cookies(in store: URL, storage: SafeStorage) throws -> [Cookie] {
+        try browserCookies(in: store, storage: storage).map { Cookie(name: $0.name, value: $0.value) }
+    }
+
+    /// The claude.ai cookies with their attributes, decrypted. Chromium
+    /// prefixes each value with a SHA-256 of its host from cookie database
+    /// version 24 on.
+    public static func browserCookies(in store: URL, storage: SafeStorage = .shared) throws -> [BrowserCookie] {
         let copy = FileManager.default.temporaryDirectory.appending(path: "claude-switcher-cookies-\(UUID().uuidString)")
         try FileManager.default.copyItem(at: store, to: copy)
         defer { try? FileManager.default.removeItem(at: copy) }
@@ -181,10 +202,13 @@ public struct ClaudeWeb: Sendable {
         }
         sqlite3_finalize(stmt)
 
-        let sql = "SELECT name, value, encrypted_value FROM cookies WHERE host_key = 'claude.ai' OR host_key = '.claude.ai'"
+        let sql = """
+            SELECT name, value, encrypted_value, host_key, path, is_secure, is_httponly, samesite, has_expires, expires_utc
+            FROM cookies WHERE host_key = 'claude.ai' OR host_key = '.claude.ai'
+            """
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw SafeStorageError.unexpectedFormat }
         defer { sqlite3_finalize(stmt) }
-        var out: [Cookie] = []
+        var out: [BrowserCookie] = []
         while sqlite3_step(stmt) == SQLITE_ROW {
             let name = String(cString: sqlite3_column_text(stmt, 0))
             var value = String(cString: sqlite3_column_text(stmt, 1))
@@ -194,7 +218,14 @@ public struct ClaudeWeb: Sendable {
                 if version >= 24, plain.count >= 32 { plain = plain.dropFirst(32) }
                 value = String(decoding: plain, as: UTF8.self)
             }
-            out.append(Cookie(name: name, value: value))
+            // Chromium counts microseconds from 1601-01-01 UTC.
+            let expiresUTC = sqlite3_column_int64(stmt, 9)
+            let expires = sqlite3_column_int(stmt, 8) != 0 && expiresUTC > 0
+                ? Date(timeIntervalSince1970: Double(expiresUTC) / 1_000_000 - 11_644_473_600) : nil
+            out.append(BrowserCookie(
+                name: name, value: value, host: String(cString: sqlite3_column_text(stmt, 3)),
+                path: String(cString: sqlite3_column_text(stmt, 4)), secure: sqlite3_column_int(stmt, 5) != 0,
+                httpOnly: sqlite3_column_int(stmt, 6) != 0, sameSite: Int(sqlite3_column_int(stmt, 7)), expires: expires))
         }
         return out
     }

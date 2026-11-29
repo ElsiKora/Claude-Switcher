@@ -224,6 +224,7 @@ struct PanelAccountRow: View {
         .opacity(seat.runsClaudeCode ? 1 : 0.55)
         .onHover { hovering = $0 }
         .help(canSwitch ? "Switch Claude to \(seat.displayName)" : "")
+        .contextMenu { ChromeMenuItems(account: seat.account) }
     }
 
     private var subtitle: String {

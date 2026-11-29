@@ -21,6 +21,11 @@ public struct Store: Sendable {
         root.appending(path: "accounts").appending(path: account, directoryHint: .isDirectory)
     }
 
+    /// The account's own Chrome profile, for opening claude.ai signed in as it.
+    public func browserDir(_ account: String) -> URL {
+        root.appending(path: "browsers").appending(path: account, directoryHint: .isDirectory)
+    }
+
     public func hasSignIn(_ account: String) -> Bool {
         FileManager.default.fileExists(atPath: signInDir(account).appending(path: "config.json").path)
     }

@@ -762,6 +762,8 @@ final class AppModel {
     func remove(_ account: Account) {
         guard account.id != active else { return }
         try? FileManager.default.removeItem(at: engine.store.signInDir(account.id))
+        // Its Chrome profile holds the same sign-in.
+        try? FileManager.default.removeItem(at: engine.store.browserDir(account.id))
         state.accounts.removeAll { $0.id == account.id }
         save()
         record(String(localized: "Removed \(account.displayName)."))
@@ -961,6 +963,47 @@ final class AppModel {
     }
 
     func openDataFolder() { NSWorkspace.shared.open(engine.store.root) }
+
+    /// claude.ai pages an account can be opened at in Chrome.
+    enum ClaudePage: Sendable {
+        case home, billing, usage
+
+        var url: URL {
+            switch self {
+            case .home: URL(string: "https://claude.ai/new")!
+            case .billing: URL(string: "https://claude.ai/settings/billing")!
+            case .usage: URL(string: "https://claude.ai/settings/usage")!
+            }
+        }
+    }
+
+    var chromeApp: URL? { NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") }
+
+    /// Opens claude.ai in Google Chrome signed in as `account`, in a Chrome
+    /// profile of its own (see `ChromeSession`). The profile gets the
+    /// account's saved sign-in each time Chrome does not have it open.
+    func openInChrome(_ account: Account, page: ClaudePage) async {
+        guard !isDemo else { return }
+        guard let app = chromeApp else {
+            fail(ChromeSessionError.noChrome.localizedDescription)
+            return
+        }
+        let session = ChromeSession(app: app, profile: engine.store.browserDir(account.id))
+        let store = cookieStore(for: account)
+        let (url, name) = (page.url, account.displayName)
+        do {
+            try await Task.detached {
+                if !session.isRunning {
+                    let cookies = try ClaudeWeb.browserCookies(in: store)
+                    guard cookies.contains(where: { $0.name == "sessionKey" }) else { throw ChromeSessionError.notSignedIn }
+                    try session.seed(cookies)
+                }
+                try session.open(url)
+            }.value
+        } catch {
+            fail(String(localized: "Could not open \(name) in Chrome: \(error.localizedDescription)"))
+        }
+    }
 
     // MARK: - Restart
 

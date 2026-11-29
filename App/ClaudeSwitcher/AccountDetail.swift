@@ -114,6 +114,14 @@ struct AccountDetail: View {
                 }
             }
             Spacer()
+            Menu {
+                ChromeMenuItems(account: account)
+            } label: {
+                Label("Open in Chrome", systemImage: "globe")
+            }
+            .fixedSize()
+            .controlSize(.large)
+            .help("Opens claude.ai in Google Chrome, signed in as \(account.displayName), in a Chrome profile of its own.")
             if isActive {
                 Label("Active", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green)

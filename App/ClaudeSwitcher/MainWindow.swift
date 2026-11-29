@@ -28,6 +28,8 @@ struct MainWindow: View {
                             .contextMenu {
                                 Button("Use as Reference Account") { model.setReference(model.state.seat(of: account)?.id) }
                                     .disabled(model.referenceSeat?.id == model.state.seat(of: account)?.id)
+                                Divider()
+                                ChromeMenuItems(account: account)
                             }
                     }
                 }

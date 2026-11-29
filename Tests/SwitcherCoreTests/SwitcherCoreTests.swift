@@ -1,5 +1,6 @@
 import CommonCrypto
 import Foundation
+import SQLite3
 @testable import SwitcherCore
 import Testing
 
@@ -493,6 +494,41 @@ private func write(_ text: String, _ url: URL) throws {
         st.excludeEnterprise = true
         #expect(Policy.suggestion(st, active: "A/o", now: now) == nil)
         #expect(!st.leftOut(st.accounts[1]))
+    }
+}
+
+@Suite struct ChromeSessionTests {
+    /// A sign-in's claude.ai cookies, read with their attributes and handed to Chrome as they were.
+    @Test func cookiesKeepTheirAttributesOnTheWayToChrome() throws {
+        let store = try tempDir().appending(path: "Cookies")
+        var db: OpaquePointer?
+        #expect(sqlite3_open(store.path, &db) == SQLITE_OK)
+        let sql = """
+            CREATE TABLE meta(key TEXT, value TEXT); INSERT INTO meta VALUES ('version', '24');
+            CREATE TABLE cookies(host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, path TEXT, expires_utc INTEGER,
+                                 is_secure INTEGER, is_httponly INTEGER, has_expires INTEGER, samesite INTEGER);
+            INSERT INTO cookies VALUES ('.claude.ai', 'sessionKey', 'sk', x'', '/', 13450000000000000, 1, 1, 1, 1);
+            INSERT INTO cookies VALUES ('claude.ai', '__Host-kept-build', 'b', x'', '/', 13450000000000000, 1, 0, 1, 2);
+            INSERT INTO cookies VALUES ('.claude.ai', 'tab', 't', x'', '/', 0, 0, 0, 0, -1);
+            INSERT INTO cookies VALUES ('.example.com', 'other', 'o', x'', '/', 0, 0, 0, 0, -1);
+            """
+        #expect(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(db)
+
+        let cookies = try ClaudeWeb.browserCookies(in: store).sorted { $0.name < $1.name }
+        #expect(cookies.map(\.name) == ["__Host-kept-build", "sessionKey", "tab"])
+        let session = try #require(cookies.first { $0.name == "sessionKey" })
+        // Chromium counts microseconds from 1601-01-01 UTC.
+        #expect(session.expires == Date(timeIntervalSince1970: 13_450_000_000 - 11_644_473_600))
+        #expect(session.secure && session.httpOnly && session.host == ".claude.ai")
+
+        let sent = cookies.map(ChromeSession.devTools)
+        // Site-wide cookies go by domain; a host-only `__Host-` cookie goes by URL, with no Domain.
+        #expect(sent[1]["domain"] as? String == ".claude.ai" && sent[1]["url"] == nil && sent[1]["sameSite"] as? String == "Lax")
+        #expect(sent[0]["url"] as? String == "https://claude.ai/" && sent[0]["domain"] == nil && sent[0]["sameSite"] as? String == "Strict")
+        // A session cookie stays one, and an unspecified SameSite stays unspecified.
+        #expect(sent[2]["expires"] == nil && sent[2]["sameSite"] == nil)
+        #expect(ChromeSession.clientBound == ["cf_clearance", "__cf_bm"])
     }
 }
 
