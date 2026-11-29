@@ -18,10 +18,12 @@ let package = Package(
     targets: [
         // The app itself is built by ClaudeSwitcher.xcodeproj (project.yml),
         // which App Intents need; this package holds its core and the tests.
-        .target(name: "SwitcherCore", swiftSettings: strict),
+        .target(name: "SwitcherCore", dependencies: ["CResponsibility"], swiftSettings: strict),
+        // macOS functions the SDK has no header for.
+        .target(name: "CResponsibility", cSettings: [.enableWarning("all"), .enableWarning("extra"), .treatAllWarnings(as: .error)]),
         .testTarget(
             name: "SwitcherCoreTests",
-            dependencies: ["SwitcherCore"],
+            dependencies: ["SwitcherCore", "CResponsibility"],
             swiftSettings: strict
         ),
     ],

@@ -1,4 +1,5 @@
 import CommonCrypto
+import CResponsibility
 import Foundation
 import SQLite3
 @testable import SwitcherCore
@@ -529,6 +530,65 @@ private func write(_ text: String, _ url: URL) throws {
         // A session cookie stays one, and an unspecified SameSite stays unspecified.
         #expect(sent[2]["expires"] == nil && sent[2]["sameSite"] == nil)
         #expect(ChromeSession.clientBound == ["cf_clearance", "__cf_bm"])
+    }
+
+    /// A profile is open only while its `SingletonLock` names a process that
+    /// runs Chrome; a lock left behind may name a number another program has.
+    @Test func aLeftoverLockIsNotAnOpenProfile() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // A stand-in for Chrome.app, its program a copy of sleep.
+        let app = dir.appending(path: "Chrome.app", directoryHint: .isDirectory)
+        let program = app.appending(path: "Contents/MacOS/Chrome")
+        try FileManager.default.createDirectory(at: program.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: URL(filePath: "/bin/sleep"), to: program)
+        try PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": "Chrome"], format: .xml, options: 0)
+            .write(to: app.appending(path: "Contents/Info.plist"))
+        let chrome = Process()
+        chrome.executableURL = program
+        chrome.arguments = ["30"]
+        try chrome.run()
+        defer {
+            chrome.terminate()
+            chrome.waitUntilExit()
+        }
+
+        let profile = dir.appending(path: "profile", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
+        let session = ChromeSession(app: app, profile: profile)
+        #expect(!session.isRunning)
+        let lock = profile.appending(path: "SingletonLock").path
+        try FileManager.default.createSymbolicLink(atPath: lock, withDestinationPath: "Mac-\(chrome.processIdentifier)")
+        #expect(session.isRunning)
+        // This test's own process is alive, and it isn't Chrome.
+        try FileManager.default.removeItem(atPath: lock)
+        try FileManager.default.createSymbolicLink(atPath: lock, withDestinationPath: "Mac-\(getpid())")
+        #expect(!session.isRunning)
+    }
+}
+
+/// Starts Google Chrome from /Applications, with no window.
+@Suite struct RealChromeTests {
+    /// A seeded profile keeps the sign-in after its Chrome closes, and Chrome
+    /// answers for itself to macOS's privacy checks, not for this process.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SWITCHER_REAL_CHROME"] != nil))
+    func aSeededProfileKeepsTheSignIn() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let session = ChromeSession(app: URL(filePath: "/Applications/Google Chrome.app"), profile: dir.appending(path: "profile"))
+        let cookie = ClaudeWeb.BrowserCookie(name: "sessionKey", value: "test-\(UUID().uuidString)", host: ".claude.ai", path: "/",
+                                             secure: true, httpOnly: true, sameSite: 1, expires: Date.now.addingTimeInterval(86_400))
+        try session.seed([cookie])
+        #expect(!session.isRunning)
+
+        let chrome = try session.headless()
+        defer { chrome.stop() }
+        #expect(responsibility_get_pid_responsible_for_pid(chrome.pid) == chrome.pid)
+        let kept = try chrome.call("Storage.getCookies")["cookies"] as? [[String: Any]] ?? []
+        #expect(kept.contains {
+            $0["name"] as? String == "sessionKey" && $0["value"] as? String == cookie.value && $0["domain"] as? String == ".claude.ai"
+        })
+        try chrome.closeBrowser()
     }
 }
 

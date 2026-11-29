@@ -1,3 +1,4 @@
+import CResponsibility
 public import Foundation
 
 /// Opens claude.ai in Google Chrome signed in as an account. Each account
@@ -19,25 +20,37 @@ public struct ChromeSession: Sendable {
     /// Cookies Cloudflare ties to the browser that passed its check; Chrome passes its own.
     static let clientBound: Set<String> = ["cf_clearance", "__cf_bm"]
 
-    /// Whether Chrome has the profile open: its `SingletonLock` names a live process.
+    /// Whether Chrome has the profile open: its `SingletonLock` names a
+    /// process that runs Chrome. A Chrome that was ended leaves its lock
+    /// behind, and the process number in it may be another program's by now.
     public var isRunning: Bool {
         guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: profile.appending(path: "SingletonLock").path),
-              let last = target.split(separator: "-").last, let pid = pid_t(last) else { return false }
-        return kill(pid, 0) == 0 || errno == EPERM
+              let last = target.split(separator: "-").last, let pid = pid_t(last),
+              let binary = Bundle(url: app)?.executableURL else { return false }
+        var path = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let n = proc_pidpath(pid, &path, UInt32(path.count))
+        guard n > 0 else { return false }
+        return URL(filePath: String(decoding: path.prefix(Int(n)), as: UTF8.self)).resolvingSymlinksInPath().path
+            == binary.resolvingSymlinksInPath().path
     }
 
     /// Gives the profile the account's claude.ai `cookies`, as Chrome keeps
     /// them. Chrome must not have the profile open.
     public func seed(_ cookies: [ClaudeWeb.BrowserCookie]) throws {
-        guard let binary = Bundle(url: app)?.executableURL else { throw ChromeSessionError.noChrome }
         try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let chrome = try DevToolsPipe(binary: binary, arguments: [
-            "--headless=new", "--user-data-dir=\(profile.path)", "--no-first-run", "--no-default-browser-check", "about:blank",
-        ])
+        let chrome = try headless()
         defer { chrome.stop() }
         try chrome.call("Storage.setCookies", ["cookies": cookies.filter { !Self.clientBound.contains($0.name) }.map(Self.devTools)])
         // Chrome writes its cookies into the profile as it closes.
         try chrome.closeBrowser()
+    }
+
+    /// A Chrome with the profile and no window, driven over its DevTools pipe.
+    func headless() throws -> DevToolsPipe {
+        guard let binary = Bundle(url: app)?.executableURL else { throw ChromeSessionError.noChrome }
+        return try DevToolsPipe(binary: binary, arguments: [
+            "--headless=new", "--user-data-dir=\(profile.path)", "--no-first-run", "--no-default-browser-check", "about:blank",
+        ])
     }
 
     /// Opens `url` with the profile: in a window of its own, or in a new tab
@@ -92,10 +105,11 @@ public enum ChromeSessionError: LocalizedError {
     }
 }
 
-/// Chrome's remote debugging pipe: commands go to the child's descriptor 3
-/// and answers come back on 4, each a JSON object ended by a NUL byte.
+/// Chrome's remote debugging pipe (`--remote-debugging-pipe`, which this
+/// passes): commands go to the child's descriptor 3 and answers come back
+/// on 4, each a JSON object ended by a NUL byte.
 final class DevToolsPipe {
-    private let pid: pid_t
+    let pid: pid_t
     private let commands: Int32
     private let answers: Int32
     private var buffer = Data()
@@ -133,7 +147,15 @@ final class DevToolsPipe {
         defer { posix_spawnattr_destroy(&attributes) }
         // Nothing else this app has open goes to Chrome.
         posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT))
-        let argv = ([binary.path] + arguments).map { strdup($0) } + [nil]
+        // Chrome answers for itself to macOS's privacy checks, as it does
+        // started from the Dock. Otherwise this app answers for it, and macOS
+        // stops Chrome changing its own app as this app modifying apps.
+        let disclaimed = responsibility_spawnattrs_setdisclaim(&attributes, 1)
+        guard disclaimed == 0 else {
+            ends.forEach { _ = Darwin.close($0) }
+            throw ChromeSessionError.spawn(disclaimed)
+        }
+        let argv = ([binary.path, "--remote-debugging-pipe"] + arguments).map { strdup($0) } + [nil]
         let env = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer { (argv + env).forEach { free($0) } }
         var pid: pid_t = 0
