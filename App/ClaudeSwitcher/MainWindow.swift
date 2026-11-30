@@ -128,7 +128,7 @@ struct AccountRow: View {
                     Text(account.displayName)
                         .lineLimit(1)
                     ResetsBadge(resets: accountResets(account, in: model.state), now: model.now, size: 9)
-                    SubscriptionBadge(subscription: account.subscription, now: model.now, size: 9)
+                    SubscriptionBadge(subscription: accountPlan(account, in: model.state, now: model.now), now: model.now, size: 9)
                     if account.asksForKYC {
                         KYCBadge(size: 9)
                     }

@@ -72,6 +72,9 @@ final class AppModel {
     private var cloudReadAt: [String: Date] = [:]
     /// When each account's limit resets were last asked for on claude.ai.
     private var resetsAskedAt: [String: Date] = [:]
+    /// Seats ("<account>/<org>") whose plan claude.ai refused: a Team member's,
+    /// or a workspace on the free plan.
+    private var planRefused: Set<String> = []
 
     let engine: SwitchEngine
     let api = AnthropicAPI(userAgent: "ClaudeSwitcher/\(AppInfo.version)")
@@ -649,27 +652,29 @@ final class AppModel {
         default:
             break
         }
-        await refreshSubscription(id)
+        await refreshPlans(id)
     }
 
-    /// The account's own plan: until when claude.ai has it paid. Read with the
-    /// workspaces, every half hour. claude.ai refuses it for a workspace that
-    /// waits for KYC, and an answer it refuses keeps the plan last read.
-    private func refreshSubscription(_ id: String) async {
+    /// The plans of the account's workspaces: until when claude.ai has each
+    /// paid. Read with the workspaces, every half hour. A Team or Enterprise
+    /// plan is billed to its workspace, which claude.ai shows only to its
+    /// admins: one admin's read serves every member's seat. A workspace that
+    /// refuses (a member's, one on the free plan) isn't asked again while the
+    /// switcher runs, and one that waits for KYC isn't asked; either keeps the
+    /// plan last read.
+    private func refreshPlans(_ id: String) async {
         guard let account = state.account(id) else { return }
-        // The personal workspace holds the account's own plan; with one workspace, the one Claude has open.
-        let personal = account.orgs?.first(where: { $0.kind == .personal })?.id
-        // A Team or Enterprise seat is billed to its workspace, which claude.ai shows only to its admins.
-        guard personal != nil || !["team", "enterprise"].contains(account.plan.lowercased()) else { return }
-        let org = personal ?? account.org
-        guard account.kycPending?.contains(org) != true else { return }
         let store = cookieStore(for: account)
         let ua = AppInfo.webUserAgent
-        do {
-            let read = try await Task.detached { try await ClaudeWeb(cookieStore: store, userAgent: ua).subscription(org: org) }.value
-            state.update(id) { $0.subscription = read }
-        } catch {
-            log.info("subscription \(id.prefix(8)): \(error.localizedDescription)")
+        for org in account.orgIDs where account.kycPending?.contains(org) != true && !planRefused.contains(Seat.key(id, org)) {
+            do {
+                let read = try await Task.detached { try await ClaudeWeb(cookieStore: store, userAgent: ua).subscription(org: org) }.value
+                state.plans[org] = read
+            } catch APIError.signedOut {
+                planRefused.insert(Seat.key(id, org))
+            } catch {
+                log.info("plan \(org.prefix(8)): \(error.localizedDescription)")
+            }
         }
     }
 
@@ -806,6 +811,9 @@ final class AppModel {
         // Its Chrome profile holds the same sign-in.
         try? FileManager.default.removeItem(at: engine.store.browserDir(account.id))
         state.accounts.removeAll { $0.id == account.id }
+        // Plans of workspaces no account here is in any more.
+        let kept = Set(state.accounts.flatMap(\.orgIDs))
+        state.plans = state.plans.filter { kept.contains($0.key) }
         save()
         record(String(localized: "Removed \(account.displayName)."))
     }

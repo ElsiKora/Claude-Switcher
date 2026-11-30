@@ -238,3 +238,11 @@ func accountResets(_ account: Account, in state: SwitcherState) -> LimitResets? 
     let all = state.seats.filter { $0.account.id == account.id }.compactMap { $0.usage?.resets }
     return all.isEmpty ? nil : LimitResets(eligible: all.contains(where: \.eligible), grants: all.flatMap(\.grants))
 }
+
+/// Of the plans of the account's workspaces (its own, a team's it is in),
+/// the one whose paid time ends next.
+func accountPlan(_ account: Account, in state: SwitcherState, now: Date) -> Subscription? {
+    state.seats.filter { $0.account.id == account.id }.compactMap(\.subscription)
+        .filter { ($0.paidThrough ?? .distantFuture) > now }
+        .min { ($0.paidThrough ?? .distantFuture) < ($1.paidThrough ?? .distantFuture) }
+}

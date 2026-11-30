@@ -189,10 +189,7 @@ struct PanelAccountRow: View {
                             Text(account.plan).font(.system(size: 11)).foregroundStyle(.secondary)
                         }
                         ResetsBadge(resets: seat.usage?.resets, now: model.now)
-                        // The account's own plan is its personal workspace's.
-                        if seat.org == nil || seat.org?.kind == .personal {
-                            SubscriptionBadge(subscription: seat.account.subscription, now: model.now)
-                        }
+                        SubscriptionBadge(subscription: seat.subscription, now: model.now)
                         if seat.awaitsKYC {
                             KYCBadge()
                         }

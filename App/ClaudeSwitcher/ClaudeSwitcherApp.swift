@@ -425,9 +425,9 @@ enum ProbeAccountCommand {
     }
 }
 
-/// `ClaudeSwitcher --probe-subscriptions` reads, and only reads, each saved
-/// account's plan on claude.ai (`subscription_details` of its own
-/// workspace): the fields, and the values of those about dates and status.
+/// `ClaudeSwitcher --probe-subscriptions` reads, and only reads, the plan of
+/// each saved account's workspaces on claude.ai (`subscription_details`):
+/// the fields, and the values of those about dates and status.
 enum ProbeSubscriptionsCommand {
     static func run() -> Never {
         let engine = SwitchEngine()
@@ -438,14 +438,16 @@ enum ProbeSubscriptionsCommand {
         Task.detached {
             for account in state.accounts {
                 let cookies = account.id == active ? engine.desktop.cookieFiles[0] : engine.store.signInDir(account.id).appending(path: "Cookies")
-                let org = account.orgs?.first(where: { $0.kind == .personal })?.id ?? account.org
-                do {
-                    let (status, body) = try await ClaudeWeb(cookieStore: cookies, userAgent: ua).get("/api/organizations/\(org)/subscription_details")
-                    print("== \(account.displayName): HTTP \(status)")
-                    if status == 200, let json = try? JSONSerialization.jsonObject(with: body) {
-                        ProbeAccountCommand.walk(json, "", 0, keysUpTo: 0)
-                    }
-                } catch { print("== \(account.displayName): \(error)") }
+                for org in account.orgIDs {
+                    let label = account.orgs?.first(where: { $0.id == org })?.label ?? account.plan
+                    do {
+                        let (status, body) = try await ClaudeWeb(cookieStore: cookies, userAgent: ua).get("/api/organizations/\(org)/subscription_details")
+                        print("== \(account.displayName) · \(label): HTTP \(status)")
+                        if status == 200, let json = try? JSONSerialization.jsonObject(with: body) {
+                            ProbeAccountCommand.walk(json, "", 0, keysUpTo: 0)
+                        }
+                    } catch { print("== \(account.displayName) · \(label): \(error)") }
+                }
             }
             done.signal()
         }

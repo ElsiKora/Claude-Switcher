@@ -14,9 +14,6 @@ public struct Account: Codable, Sendable, Identifiable, Equatable {
     /// (personal and Team); nil for an account with one. `org` and `usage`
     /// are the one Claude has open.
     public var orgs: [Org]?
-    /// The account's own plan on claude.ai: until when it is paid. Nil until
-    /// read, and for an account whose only plan is a Team or Enterprise seat.
-    public var subscription: Subscription?
     /// The workspaces claude.ai keeps turned off until the account verifies
     /// its identity (KYC). Nil when there are none.
     public var kycPending: [String]?
@@ -44,6 +41,13 @@ public struct Account: Codable, Sendable, Identifiable, Equatable {
 
     /// Whether claude.ai asks the account to verify its identity, in any of its workspaces.
     public var asksForKYC: Bool { !(kycPending ?? []).isEmpty }
+
+    /// The workspaces Claude Code runs in for the account: each of `orgs`,
+    /// or the one it has.
+    public var orgIDs: [String] {
+        guard let orgs, orgs.count > 1 else { return [org] }
+        return orgs.map(\.id)
+    }
 }
 
 /// A workspace of an account on claude.ai, with limits of its own.
@@ -89,6 +93,9 @@ public struct Seat: Identifiable, Sendable, Equatable {
     /// Left out of automatic switching: by hand, as an Enterprise seat while
     /// Enterprise accounts are left out, or while claude.ai waits for KYC.
     public var excluded: Bool
+    /// The workspace's plan as claude.ai bills it: the account's own in its
+    /// personal workspace, the team's in a Team or Enterprise one.
+    public var subscription: Subscription?
 
     /// Workspaces listed in `orgs` all have a Claude Code plan.
     public var runsClaudeCode: Bool { org != nil || account.runsClaudeCode }
@@ -134,11 +141,12 @@ extension SwitcherState {
         accounts.flatMap { a -> [Seat] in
             guard let orgs = a.orgs, orgs.count > 1 else {
                 return [Seat(account: a, orgID: a.org, org: nil, usage: a.usage, problem: a.problem,
-                             excluded: (excludeEnterprise && a.isEnterprise) || a.awaitsKYC)]
+                             excluded: (excludeEnterprise && a.isEnterprise) || a.awaitsKYC, subscription: plans[a.org])]
             }
             return orgs.map { Seat(account: a, orgID: $0.id, org: $0, usage: $0.usage, problem: $0.problem ?? a.problem,
                                    excluded: $0.excluded || (excludeEnterprise && $0.kind == .enterprise)
-                                       || a.kycPending?.contains($0.id) == true) }
+                                       || a.kycPending?.contains($0.id) == true,
+                                   subscription: plans[$0.id]) }
         }
     }
 
@@ -217,6 +225,9 @@ public struct SwitcherState: Codable, Sendable, Equatable {
     public var morningSummary = true
     /// The day ("yyyy-MM-dd") the last morning summary was about.
     public var summaryDay: String?
+    /// Each workspace's plan as claude.ai bills it, by workspace id: an
+    /// account's own, and a team's once an account that is its admin read it.
+    public var plans: [String: Subscription] = [:]
 
     public init() {}
 
@@ -261,6 +272,7 @@ public struct SwitcherState: Codable, Sendable, Equatable {
         extraAlert = try c.decodeIfPresent(Double.self, forKey: .extraAlert)
         morningSummary = try c.decodeIfPresent(Bool.self, forKey: .morningSummary) ?? d.morningSummary
         summaryDay = try c.decodeIfPresent(String.self, forKey: .summaryDay)
+        plans = try c.decodeIfPresent([String: Subscription].self, forKey: .plans) ?? d.plans
     }
 }
 

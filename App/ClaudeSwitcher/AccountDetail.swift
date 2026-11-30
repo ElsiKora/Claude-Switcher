@@ -71,8 +71,10 @@ struct AccountDetail: View {
                 }
             }
 
-            if let subscription = account.subscription {
-                SubscriptionSection(subscription: subscription)
+            ForEach(model.state.seats.filter { $0.account.id == account.id }) { seat in
+                if let subscription = seat.subscription {
+                    SubscriptionSection(seat: seat, subscription: subscription)
+                }
             }
 
             ForEach(model.state.seats.filter { $0.account.id == account.id }) { seat in
@@ -179,10 +181,17 @@ struct AccountDetail: View {
     }
 }
 
-/// The account's own plan on claude.ai: until when it is paid and whether it renews.
+/// The plan of one of the account's workspaces on claude.ai: until when it
+/// is paid and whether it renews. Its own plan, or the team's.
 struct SubscriptionSection: View {
     @Environment(AppModel.self) private var model
+    let seat: Seat
     let subscription: Subscription
+
+    /// A Team or Enterprise workspace, whose plan the team pays for.
+    private var isTeam: Bool {
+        seat.org.map { $0.kind != .personal } ?? ["team", "enterprise"].contains(seat.account.plan.lowercased())
+    }
 
     var body: some View {
         Section {
@@ -202,9 +211,20 @@ struct SubscriptionSection: View {
                 }
             }
         } header: {
-            Text("Subscription")
+            if let org = seat.org {
+                Text("Subscription in \(org.label)")
+            } else if isTeam {
+                Text("Team Subscription")
+            } else {
+                Text("Subscription")
+            }
         } footer: {
-            Text("From claude.ai\u{2019}s Billing settings, read every half hour. Checked \(subscription.checkedAt.formatted(.relative(presentation: .named))).")
+            let checked = subscription.checkedAt.formatted(.relative(presentation: .named))
+            if isTeam {
+                Text("The team\u{2019}s plan, from claude.ai\u{2019}s Billing settings as one of your accounts that is the team\u{2019}s admin sees them, read every half hour. Checked \(checked).")
+            } else {
+                Text("From claude.ai\u{2019}s Billing settings, read every half hour. Checked \(checked).")
+            }
         }
     }
 

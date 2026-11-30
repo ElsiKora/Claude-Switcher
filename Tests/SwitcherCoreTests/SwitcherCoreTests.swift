@@ -636,6 +636,30 @@ private func write(_ text: String, _ url: URL) throws {
     }
 }
 
+@Suite struct PlansByWorkspaceTests {
+    /// Plans are kept by workspace: a team's, read once by its admin, is on
+    /// every member's seat in that team, and an account's own plan only on
+    /// its personal seat. A saved state reads them back.
+    @Test func aTeamsPlanIsOnEveryMembersSeat() throws {
+        var admin = Account(profile: Profile(accountID: "a", organizationID: "p", name: "A", email: "a@example.com", plan: "Max"))
+        admin.orgs = [Org(id: "p", name: "", kind: .personal), Org(id: "team", name: "Studio", kind: .team)]
+        let member = Account(profile: Profile(accountID: "m", organizationID: "team", name: "M", email: "m@example.com", plan: "Team"))
+        var st = SwitcherState()
+        st.accounts = [admin, member]
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let renews = now.addingTimeInterval(3 * 86_400)
+        let ends = now.addingTimeInterval(20 * 86_400)
+        st.plans = ["team": Subscription(status: "active", renewsAt: renews, checkedAt: now),
+                    "p": Subscription(status: "active", endsAt: ends, checkedAt: now)]
+        #expect(admin.orgIDs == ["p", "team"] && member.orgIDs == ["team"])
+        #expect(st.seats.map(\.id) == ["a/p", "a/team", "m/team"])
+        #expect(st.seats.map { $0.subscription?.renewsAt } == [nil, renews, renews])
+        #expect(st.seats.map { $0.subscription?.endsAt } == [ends, nil, nil])
+        let back = try JSONDecoder().decode(SwitcherState.self, from: JSONEncoder().encode(st))
+        #expect(back.plans == st.plans)
+    }
+}
+
 @Suite struct KYCTests {
     /// claude.ai's organizations: which run Claude Code, and which wait for KYC whatever their plan.
     @Test func organizationsTellWhichWorkspacesWaitForKYC() {
