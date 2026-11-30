@@ -311,13 +311,15 @@ final class AppModel {
         if let current, state.account(current) == nil, now > backoff[current, default: .distantPast] {
             jobs.append(Job(id: current, isNew: true))
         }
+        // A workspace claude.ai keeps turned off until KYC has no usage to read:
+        // api.anthropic.com only answers 403 there.
         for a in state.accounts where hasSignIn(a) {
             if let orgs = a.orgs, orgs.count > 1 {
-                for o in orgs {
+                for o in orgs where a.kycPending?.contains(o.id) != true {
                     let job = Job(id: a.id, isNew: false, org: o.id)
                     if isDue(o.usage, active: a.id == current && o.id == a.org), now > backoff[job.key, default: .distantPast] { jobs.append(job) }
                 }
-            } else if isDue(a.usage, active: a.id == current), now > backoff[a.id, default: .distantPast] {
+            } else if !a.awaitsKYC, isDue(a.usage, active: a.id == current), now > backoff[a.id, default: .distantPast] {
                 jobs.append(Job(id: a.id, isNew: false))
             }
         }
@@ -385,6 +387,11 @@ final class AppModel {
                 setProblem(job.id, org: job.org, error.localizedDescription)
                 log.error("usage \(job.key.prefix(8)): \(error.localizedDescription)")
             }
+        }
+        // An account read no usage for still has its workspaces read every half
+        // hour: that is how the switcher learns claude.ai's KYC is done.
+        for a in state.accounts where a.asksForKYC && hasSignIn(a) && !jobs.contains(where: { $0.id == a.id }) {
+            await refreshProfile(a.id, token: nil)
         }
         save()
 
@@ -597,8 +604,9 @@ final class AppModel {
     }
 
     /// Every half hour: the name Claude calls you, the email and the plan
-    /// (from the profile, when there is a token), and the account's
-    /// workspaces (from claude.ai).
+    /// (from the profile, when there is a token), and from claude.ai the
+    /// account's workspaces, whether it waits for KYC in any, and until when
+    /// its own plan is paid.
     private func refreshProfile(_ id: String, token: String?) async {
         guard profileRead[id].map({ now.timeIntervalSince($0) > 30 * 60 }) ?? true, let account = state.account(id) else { return }
         profileRead[id] = now
@@ -611,8 +619,11 @@ final class AppModel {
         }
         let store = cookieStore(for: account)
         let ua = AppInfo.webUserAgent
-        guard let orgs = try? await Task.detached(operation: { try await ClaudeWeb(cookieStore: store, userAgent: ua).orgs() }).value else { return }
+        guard let found = try? await Task.detached(operation: { try await ClaudeWeb(cookieStore: store, userAgent: ua).organizations() }).value
+        else { return }
+        let orgs = found.withClaudeCode
         state.update(id) { a in
+            a.kycPending = found.awaitingKYC.isEmpty ? nil : found.awaitingKYC
             guard orgs.count > 1 else { a.orgs = nil; return }
             // Keep what is known of each workspace: its limits and whether it is left out.
             a.orgs = orgs.map { o in
@@ -629,6 +640,36 @@ final class AppModel {
         }
         if (state.account(id)?.orgs?.count ?? 0) > 1, account.orgs == nil {
             record(String(localized: "\(account.displayName) has \(orgs.count) workspaces: \(orgs.map(\.label).joined(separator: ", ")). Each one\u{2019}s limits count."))
+        }
+        switch (account.asksForKYC, state.account(id)?.asksForKYC == true) {
+        case (false, true):
+            record(String(localized: "claude.ai asks \(account.displayName) to verify its identity (KYC). Until then the switcher leaves it out and doesn\u{2019}t read its usage."))
+        case (true, false):
+            record(String(localized: "claude.ai no longer waits for KYC on \(account.displayName)."))
+        default:
+            break
+        }
+        await refreshSubscription(id)
+    }
+
+    /// The account's own plan: until when claude.ai has it paid. Read with the
+    /// workspaces, every half hour. claude.ai refuses it for a workspace that
+    /// waits for KYC, and an answer it refuses keeps the plan last read.
+    private func refreshSubscription(_ id: String) async {
+        guard let account = state.account(id) else { return }
+        // The personal workspace holds the account's own plan; with one workspace, the one Claude has open.
+        let personal = account.orgs?.first(where: { $0.kind == .personal })?.id
+        // A Team or Enterprise seat is billed to its workspace, which claude.ai shows only to its admins.
+        guard personal != nil || !["team", "enterprise"].contains(account.plan.lowercased()) else { return }
+        let org = personal ?? account.org
+        guard account.kycPending?.contains(org) != true else { return }
+        let store = cookieStore(for: account)
+        let ua = AppInfo.webUserAgent
+        do {
+            let read = try await Task.detached { try await ClaudeWeb(cookieStore: store, userAgent: ua).subscription(org: org) }.value
+            state.update(id) { $0.subscription = read }
+        } catch {
+            log.info("subscription \(id.prefix(8)): \(error.localizedDescription)")
         }
     }
 

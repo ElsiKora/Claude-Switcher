@@ -111,6 +111,7 @@ struct AccountRow: View {
 
     /// "Active", or its limits; with the workspace open for an account that has several.
     private var rowSubtitle: String {
+        if account.awaitsKYC { return String(localized: "Waiting for KYC on claude.ai") }
         if !account.runsClaudeCode {
             return account.id == model.active ? String(localized: "Active · free plan") : String(localized: "Free plan · not in rotation")
         }
@@ -127,6 +128,10 @@ struct AccountRow: View {
                     Text(account.displayName)
                         .lineLimit(1)
                     ResetsBadge(resets: accountResets(account, in: model.state), now: model.now, size: 9)
+                    SubscriptionBadge(subscription: account.subscription, now: model.now, size: 9)
+                    if account.asksForKYC {
+                        KYCBadge(size: 9)
+                    }
                     if model.state.leftOut(account) {
                         Image(systemName: "hand.raised.fill")
                             .font(.caption2)

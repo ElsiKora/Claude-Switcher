@@ -92,6 +92,7 @@ func percentText(_ value: Double?) -> String {
 
 /// One line under an account name: both limits, or why there are none.
 func usageSummary(_ account: Account, now: Date) -> String {
+    if account.awaitsKYC { return String(localized: "Waiting for KYC on claude.ai") }
     if let problem = account.problem { return problem }
     guard let u = account.usage?.current(at: now) else { return String(localized: "Checking usage…") }
     return String(localized: "5-hour \(percentText(u.session)) · Weekly \(percentText(u.weekly))")
@@ -118,6 +119,79 @@ struct ResetsBadge: View {
                       : String(localized: "\(left) limit resets left, the first to use by \(useByText(first.endsAt, now: now)). Claude offers them in its limit message when this account reaches a limit."))
         }
     }
+}
+
+/// A calendar and "3d": how long is left of an account's paid plan, once that
+/// ends within `Policy.subscriptionSoon`. Orange for a plan that renews then,
+/// red for one that ends.
+struct SubscriptionBadge: View {
+    let subscription: Subscription?
+    let now: Date
+    var size: CGFloat = 10
+
+    var body: some View {
+        if let subscription, subscription.endsSoon(at: now), let end = subscription.paidThrough {
+            let tint: Color = subscription.renews ? .orange : .red
+            Label { Text(timeLeft(until: end, now: now)) } icon: { Image(systemName: "calendar") }
+                .labelStyle(.titleAndIcon)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(tint)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(tint.opacity(0.15), in: .capsule)
+                .help(subscriptionText(subscription, now: now))
+        }
+    }
+}
+
+/// "KYC": claude.ai asks the account to verify its identity.
+struct KYCBadge: View {
+    var size: CGFloat = 10
+
+    var body: some View {
+        Text(verbatim: "KYC")
+            .font(.system(size: size, weight: .bold))
+            .foregroundStyle(.red)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(.red.opacity(0.15), in: .capsule)
+            .help("claude.ai asks this account to verify its identity and keeps it turned off until then. Automatic switching leaves it out.")
+    }
+}
+
+/// "3d" for days left, "18h" in the last day.
+func timeLeft(until end: Date, now: Date) -> String {
+    let seconds = max(0, end.timeIntervalSince(now))
+    let days = Int(seconds / 86_400)
+    if days >= 1 { return String(localized: "\(days)d") }
+    return String(localized: "\(max(1, Int((seconds / 3600).rounded(.up))))h")
+}
+
+/// The store that bills a plan bought outside claude.ai, by its subscriptions page.
+func storeName(_ page: URL) -> String {
+    switch page.host() {
+    case "play.google.com": "Google Play"
+    case "apps.apple.com": String(localized: "the App Store")
+    case let host: host ?? page.absoluteString
+    }
+}
+
+/// "Renews on 16 Dec 2026, in 3 days." and the like, from what claude.ai says of the plan.
+func subscriptionText(_ subscription: Subscription, now: Date) -> String {
+    guard let end = subscription.paidThrough else {
+        if let store = subscription.billedBy {
+            return String(localized: "Bought in \(storeName(store)), which bills it and keeps its renewal date. claude.ai doesn\u{2019}t show the date.")
+        }
+        return subscription.status == "canceled"
+            ? String(localized: "Canceled on claude.ai, with no paid time left.")
+            : String(localized: "claude.ai says the plan is \(subscription.status.replacing("_", with: " ")), with no date.")
+    }
+    let day = end.formatted(.dateTime.day().month(.abbreviated).year())
+    let when = end.formatted(.relative(presentation: .named))
+    if end <= now { return String(localized: "The paid time ended on \(day).") }
+    return subscription.renews
+        ? String(localized: "Renews on \(day), \(when).")
+        : String(localized: "Ends on \(day), \(when). It doesn\u{2019}t renew.")
 }
 
 /// The claude.ai pages an account opens at in Chrome, signed in as it.

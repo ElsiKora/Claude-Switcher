@@ -189,6 +189,13 @@ struct PanelAccountRow: View {
                             Text(account.plan).font(.system(size: 11)).foregroundStyle(.secondary)
                         }
                         ResetsBadge(resets: seat.usage?.resets, now: model.now)
+                        // The account's own plan is its personal workspace's.
+                        if seat.org == nil || seat.org?.kind == .personal {
+                            SubscriptionBadge(subscription: seat.account.subscription, now: model.now)
+                        }
+                        if seat.awaitsKYC {
+                            KYCBadge()
+                        }
                         if seat.excluded {
                             Image(systemName: "hand.raised.fill").font(.system(size: 9)).foregroundStyle(.secondary)
                                 .help("Left out of automatic switching")
@@ -228,6 +235,7 @@ struct PanelAccountRow: View {
     }
 
     private var subtitle: String {
+        if seat.awaitsKYC { return String(localized: "Waiting for KYC on claude.ai") }
         if !seat.runsClaudeCode { return String(localized: "Free plan · not in rotation") }
         if let problem = seat.problem { return problem }
         if !model.hasSignIn(seat.account) { return String(localized: "Add it again to sign in") }

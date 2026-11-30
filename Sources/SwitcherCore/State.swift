@@ -14,6 +14,12 @@ public struct Account: Codable, Sendable, Identifiable, Equatable {
     /// (personal and Team); nil for an account with one. `org` and `usage`
     /// are the one Claude has open.
     public var orgs: [Org]?
+    /// The account's own plan on claude.ai: until when it is paid. Nil until
+    /// read, and for an account whose only plan is a Team or Enterprise seat.
+    public var subscription: Subscription?
+    /// The workspaces claude.ai keeps turned off until the account verifies
+    /// its identity (KYC). Nil when there are none.
+    public var kycPending: [String]?
 
     public init(profile: Profile) {
         id = profile.accountID
@@ -31,6 +37,13 @@ public struct Account: Codable, Sendable, Identifiable, Equatable {
 
     /// Whether the account's plan is Enterprise.
     public var isEnterprise: Bool { plan.caseInsensitiveCompare("enterprise") == .orderedSame }
+
+    /// Whether claude.ai keeps the workspace Claude has open turned off until
+    /// the account verifies its identity.
+    public var awaitsKYC: Bool { kycPending?.contains(org) == true }
+
+    /// Whether claude.ai asks the account to verify its identity, in any of its workspaces.
+    public var asksForKYC: Bool { !(kycPending ?? []).isEmpty }
 }
 
 /// A workspace of an account on claude.ai, with limits of its own.
@@ -73,12 +86,16 @@ public struct Seat: Identifiable, Sendable, Equatable {
     public var org: Org?
     public var usage: Usage?
     public var problem: String?
-    /// Left out of automatic switching: by hand, or as an Enterprise seat
-    /// while Enterprise accounts are left out.
+    /// Left out of automatic switching: by hand, as an Enterprise seat while
+    /// Enterprise accounts are left out, or while claude.ai waits for KYC.
     public var excluded: Bool
 
     /// Workspaces listed in `orgs` all have a Claude Code plan.
     public var runsClaudeCode: Bool { org != nil || account.runsClaudeCode }
+
+    /// Whether claude.ai keeps this workspace turned off until the account
+    /// verifies its identity.
+    public var awaitsKYC: Bool { account.kycPending?.contains(orgID) == true }
 
     /// An Enterprise workspace, or an Enterprise account with one workspace.
     public var isEnterprise: Bool { org.map { $0.kind == .enterprise } ?? account.isEnterprise }
@@ -117,10 +134,11 @@ extension SwitcherState {
         accounts.flatMap { a -> [Seat] in
             guard let orgs = a.orgs, orgs.count > 1 else {
                 return [Seat(account: a, orgID: a.org, org: nil, usage: a.usage, problem: a.problem,
-                             excluded: excludeEnterprise && a.isEnterprise)]
+                             excluded: (excludeEnterprise && a.isEnterprise) || a.awaitsKYC)]
             }
             return orgs.map { Seat(account: a, orgID: $0.id, org: $0, usage: $0.usage, problem: $0.problem ?? a.problem,
-                                   excluded: $0.excluded || (excludeEnterprise && $0.kind == .enterprise)) }
+                                   excluded: $0.excluded || (excludeEnterprise && $0.kind == .enterprise)
+                                       || a.kycPending?.contains($0.id) == true) }
         }
     }
 
@@ -274,6 +292,8 @@ public enum Policy {
     public static let idleEvery: TimeInterval = 10 * 60
     /// Limit resets change seldom: claude.ai is asked for an account's at most this often.
     public static let resetsEvery: TimeInterval = 10 * 60
+    /// A plan whose paid time ends this soon shows how long is left next to the account.
+    public static let subscriptionSoon: TimeInterval = 5 * 86_400
     static let activeFresh: TimeInterval = 5 * 60
     static let idleFresh: TimeInterval = idleEvery + 5 * 60
     public static let maxBackoff: TimeInterval = 30 * 60

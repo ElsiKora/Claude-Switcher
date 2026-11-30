@@ -17,6 +17,12 @@ enum Entry {
         if CommandLine.arguments.contains("--probe-orgs") {
             ProbeOrgsCommand.run()
         }
+        if let i = CommandLine.arguments.firstIndex(of: "--probe-account") {
+            ProbeAccountCommand.run(CommandLine.arguments.dropFirst(i + 1))
+        }
+        if CommandLine.arguments.contains("--probe-subscriptions") {
+            ProbeSubscriptionsCommand.run()
+        }
         ClaudeSwitcherApp.main()
     }
 }
@@ -303,6 +309,143 @@ enum ProbeOrgsCommand {
                         print("    usage HTTP \(us): keys \(obj?.keys.sorted() ?? []); \(windows ?? [:])")
                     }
                 } catch { print("  /api/organizations: \(error)") }
+            }
+            done.signal()
+        }
+        done.wait()
+        exit(0)
+    }
+}
+
+/// `ClaudeSwitcher --probe-account <name>…` reads, and only reads, what
+/// claude.ai tells the named saved accounts about their subscription and
+/// their standing: the fields of each answer, and the values of fields
+/// about dates, status, billing and verification. It never prints a
+/// cookie, a token, an email, a name or a card.
+enum ProbeAccountCommand {
+    static func run(_ names: ArraySlice<String>) -> Never {
+        let wanted = Set(names)
+        let engine = SwitchEngine()
+        let state = engine.store.loadState()
+        let active = try? engine.desktop.activeAccount()
+        let done = DispatchSemaphore(value: 0)
+        let ua = AppInfo.webUserAgent
+        Task.detached {
+            for account in state.accounts where wanted.contains(account.displayName) {
+                let isActive = account.id == active
+                let cookies = isActive ? engine.desktop.cookieFiles[0] : engine.store.signInDir(account.id).appending(path: "Cookies")
+                print("== \(account.displayName) (\(isActive ? "active" : "saved")), plan \(account.plan), problem \(account.problem ?? "-")")
+                // What api.anthropic.com answers the saved sign-in, the way usage is read.
+                let config = isActive ? engine.desktop.configURL : engine.store.signInDir(account.id).appending(path: "config.json")
+                do {
+                    let token = try TokenCache.accessToken(fromEncrypted: ClaudeDesktop.tokenCache(in: config), account: account.id)
+                    for path in ["/api/oauth/profile", "/api/oauth/usage"] {
+                        var request = URLRequest(url: AnthropicAPI.base.appending(path: path))
+                        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                        request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
+                        request.setValue("ClaudeSwitcher/\(AppInfo.version)", forHTTPHeaderField: "User-Agent")
+                        let (data, response) = try await URLSession.shared.data(for: request)
+                        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                        print("  \(path): HTTP \(status), \(data.count) bytes")
+                        if status == 200, let json = try? JSONSerialization.jsonObject(with: data) {
+                            walk(json, "", 0, keysUpTo: 2)
+                        } else {
+                            print("    body: \(shown(String(decoding: data.prefix(600), as: UTF8.self), limit: 600))")
+                        }
+                    }
+                } catch { print("  oauth: \(error)") }
+                do {
+                    let web = try ClaudeWeb(cookieStore: cookies, userAgent: ua)
+                    let paths: [(String, Int)] = [
+                        ("/api/organizations", 2), ("/api/organizations/\(account.org)", 2),
+                        ("/api/organizations/\(account.org)/subscription_details", 3), ("/api/account", 2), ("/api/bootstrap", 1),
+                    ]
+                    for (path, keysUpTo) in paths {
+                        let (status, body) = try await web.get(path)
+                        print("  \(path.replacing(account.org, with: "{org}")): HTTP \(status), \(body.count) bytes")
+                        if let json = try? JSONSerialization.jsonObject(with: body) {
+                            walk(json, "", 0, keysUpTo: keysUpTo)
+                        } else if status != 200 {
+                            print("    body starts: \(String(decoding: body.prefix(200), as: UTF8.self))")
+                        }
+                    }
+                } catch { print("  \(error)") }
+            }
+            done.signal()
+        }
+        done.wait()
+        exit(0)
+    }
+
+    /// Words in a field's name that make its value worth printing.
+    static let telling = ["verif", "kyc", "identity", "persona", "restrict", "suspend", "block", "review", "compliance",
+                          "subscription", "renew", "cancel", "period", "expire", "charge", "billing", "trial", "date",
+                          "status", "flag", "tier", "plan", "paid", "ending", "pause", "until", "gift", "downgrade"]
+    /// Words in a field's name that keep its value out.
+    static let hidden = ["email", "phone", "card", "last4", "address", "token", "secret", "cookie", "tax", "postal", "iban"]
+
+    /// Prints the fields of `value` down to `keysUpTo` levels, and below
+    /// that only the telling ones.
+    static func walk(_ value: Any, _ path: String, _ depth: Int, keysUpTo: Int) {
+        guard depth < 12 else { return }
+        if let object = value as? [String: Any] {
+            for (key, child) in object.sorted(by: { $0.key < $1.key }) {
+                let here = path.isEmpty ? key : "\(path).\(key)"
+                let lower = key.lowercased()
+                if hidden.contains(where: lower.contains) || ["name", "full_name", "display_name", "ip", "ip_address"].contains(lower) {
+                    if depth < keysUpTo { print("    \(here): hidden") }
+                    continue
+                }
+                if child is [String: Any] || child is [Any] {
+                    if depth < keysUpTo { print("    \(here)/") }
+                    walk(child, here, depth + 1, keysUpTo: keysUpTo)
+                } else if telling.contains(where: lower.contains) || names(child) {
+                    print("    \(here) = \(shown(child))")
+                } else if depth < keysUpTo {
+                    print("    \(here)")
+                }
+            }
+        } else if let list = value as? [Any] {
+            for (i, child) in list.enumerated() { walk(child, "\(path)[\(i)]", depth + 1, keysUpTo: keysUpTo) }
+        } else if names(value) {
+            print("    \(path) = \(shown(value))")
+        }
+    }
+
+    /// A string that names something telling, such as a flag.
+    static func names(_ value: Any) -> Bool {
+        guard let s = value as? String else { return false }
+        let lower = s.lowercased()
+        return ["verif", "kyc", "identity", "persona", "restrict", "suspend", "subscription", "cancel"].contains(where: lower.contains)
+    }
+
+    static func shown(_ value: Any, limit: Int = 200) -> String {
+        let text = "\(value)"
+        return text.contains("@") ? "<email>" : String(text.prefix(limit))
+    }
+}
+
+/// `ClaudeSwitcher --probe-subscriptions` reads, and only reads, each saved
+/// account's plan on claude.ai (`subscription_details` of its own
+/// workspace): the fields, and the values of those about dates and status.
+enum ProbeSubscriptionsCommand {
+    static func run() -> Never {
+        let engine = SwitchEngine()
+        let state = engine.store.loadState()
+        let active = try? engine.desktop.activeAccount()
+        let done = DispatchSemaphore(value: 0)
+        let ua = AppInfo.webUserAgent
+        Task.detached {
+            for account in state.accounts {
+                let cookies = account.id == active ? engine.desktop.cookieFiles[0] : engine.store.signInDir(account.id).appending(path: "Cookies")
+                let org = account.orgs?.first(where: { $0.kind == .personal })?.id ?? account.org
+                do {
+                    let (status, body) = try await ClaudeWeb(cookieStore: cookies, userAgent: ua).get("/api/organizations/\(org)/subscription_details")
+                    print("== \(account.displayName): HTTP \(status)")
+                    if status == 200, let json = try? JSONSerialization.jsonObject(with: body) {
+                        ProbeAccountCommand.walk(json, "", 0, keysUpTo: 0)
+                    }
+                } catch { print("== \(account.displayName): \(error)") }
             }
             done.signal()
         }

@@ -15,6 +15,19 @@ struct AccountDetail: View {
         Form {
             Section {
                 header
+                if account.asksForKYC {
+                    LabeledContent {
+                        Button("Verify in Chrome") { Task { await model.openInChrome(account, page: .home) } }
+                            .disabled(model.chromeApp == nil || !model.hasSignIn(account))
+                    } label: {
+                        Label {
+                            Text("Identity verification required")
+                            Text("claude.ai asks this account to verify its identity (KYC) and keeps it turned off until then. Claude Switcher leaves it out of automatic switching, doesn\u{2019}t read its usage, and checks claude.ai again every half hour.")
+                        } icon: {
+                            SettingsIcon(systemName: "person.text.rectangle.fill", color: .red)
+                        }
+                    }
+                }
                 if !account.runsClaudeCode {
                     Label {
                         Text("Not in rotation")
@@ -56,6 +69,10 @@ struct AccountDetail: View {
                 if let checked = account.usage?.checkedAt {
                     Text("Checked \(checked.formatted(.relative(presentation: .named))).")
                 }
+            }
+
+            if let subscription = account.subscription {
+                SubscriptionSection(subscription: subscription)
             }
 
             ForEach(model.state.seats.filter { $0.account.id == account.id }) { seat in
@@ -107,7 +124,8 @@ struct AccountDetail: View {
                 if !account.email.isEmpty, account.email != account.displayName {
                     Text(account.email).foregroundStyle(.secondary)
                 }
-                if let problem = account.problem {
+                // While claude.ai waits for KYC, api.anthropic.com's refusal says less than the line below.
+                if let problem = account.problem, !account.awaitsKYC {
                     Label(problem, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                         .font(.callout)
@@ -158,6 +176,49 @@ struct AccountDetail: View {
                 SettingsIcon(systemName: icon, color: color)
             }
         }
+    }
+}
+
+/// The account's own plan on claude.ai: until when it is paid and whether it renews.
+struct SubscriptionSection: View {
+    @Environment(AppModel.self) private var model
+    let subscription: Subscription
+
+    var body: some View {
+        Section {
+            LabeledContent {
+                if let end = subscription.paidThrough {
+                    Text(end.formatted(.dateTime.day().month(.abbreviated).year()))
+                        .monospacedDigit()
+                        .foregroundStyle(subscription.endsSoon(at: model.now)
+                                         ? AnyShapeStyle(subscription.renews ? Color.orange : Color.red) : AnyShapeStyle(.primary))
+                }
+            } label: {
+                Label {
+                    Text(title)
+                    Text(subscriptionText(subscription, now: model.now))
+                } icon: {
+                    SettingsIcon(systemName: "creditcard.fill", color: iconColor)
+                }
+            }
+        } header: {
+            Text("Subscription")
+        } footer: {
+            Text("From claude.ai\u{2019}s Billing settings, read every half hour. Checked \(subscription.checkedAt.formatted(.relative(presentation: .named))).")
+        }
+    }
+
+    private var title: String {
+        if subscription.paidThrough != nil {
+            return subscription.renews ? String(localized: "Paid until the next charge") : String(localized: "Paid until the plan ends")
+        }
+        if let store = subscription.billedBy { return String(localized: "Billed by \(storeName(store))") }
+        return subscription.status == "canceled" ? String(localized: "Canceled") : String(localized: "No date on claude.ai")
+    }
+
+    private var iconColor: Color {
+        if subscription.paidThrough == nil { return subscription.billedBy == nil ? .gray : .blue }
+        return subscription.renews ? .green : .orange
     }
 }
 

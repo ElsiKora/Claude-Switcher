@@ -592,6 +592,80 @@ private func write(_ text: String, _ url: URL) throws {
     }
 }
 
+@Suite struct SubscriptionTests {
+    /// A plan that renews is paid until its next charge, and shows as soon
+    /// within the last five days only.
+    @Test func aRenewingPlanIsPaidUntilItsNextCharge() throws {
+        let now = try #require(AnthropicAPI.date("2026-12-12T12:00:00Z"))
+        let json: [String: Any] = ["status": "active", "next_charge_at": "2026-12-16T04:11:16Z", "next_charge_date": "2026-12-16",
+                                   "plan_ending_at": NSNull(), "billing_interval": "monthly"]
+        let plan = try #require(Subscription(json: json, at: now))
+        #expect(plan.status == "active" && plan.renews && plan.endsAt == nil)
+        #expect(plan.paidThrough == AnthropicAPI.date("2026-12-16T04:11:16Z"))
+        #expect(plan.endsSoon(at: now))
+        #expect(!plan.endsSoon(at: now.addingTimeInterval(-2 * 86_400)))
+        #expect(!plan.endsSoon(at: now.addingTimeInterval(4 * 86_400)))
+    }
+
+    /// A canceled plan still paid for ends then and doesn't renew. claude.ai
+    /// keeps the next charge's date on it, the same as the end.
+    @Test func aCanceledPlanEndsWhenItsPaidTimeDoes() throws {
+        let now = try #require(AnthropicAPI.date("2026-11-30T19:22:00Z"))
+        let json: [String: Any] = ["status": "active", "next_charge_at": "2026-12-03T14:20:20Z", "next_charge_date": "2026-12-03",
+                                   "plan_ending_at": "2026-12-03T14:20:20Z", "plan_ending_before": "2026-12-03"]
+        let plan = try #require(Subscription(json: json, at: now))
+        #expect(!plan.renews && plan.billedBy == nil)
+        #expect(plan.paidThrough == AnthropicAPI.date("2026-12-03T14:20:20Z"))
+        #expect(plan.endsSoon(at: now))
+    }
+
+    /// A plan bought in a store has no date on claude.ai, only the store's page.
+    @Test func aStorePlanHasNoDateOnlyItsStore() throws {
+        let json: [String: Any] = ["status": "active", "next_charge_at": NSNull(), "plan_ending_at": NSNull(),
+                                   "subscription_details_url": "https://apps.apple.com/account/subscriptions"]
+        let plan = try #require(Subscription(json: json, at: .now))
+        #expect(plan.paidThrough == nil && !plan.renews && !plan.endsSoon(at: .now))
+        #expect(plan.billedBy?.host() == "apps.apple.com")
+    }
+
+    /// An answer without a plan's status, such as claude.ai's refusal, is no plan.
+    @Test func anAnswerWithoutAStatusIsNoPlan() {
+        #expect(Subscription(json: ["type": "error", "error": ["type": "permission_error"]], at: .now) == nil)
+    }
+}
+
+@Suite struct KYCTests {
+    /// claude.ai's organizations: which run Claude Code, and which wait for KYC whatever their plan.
+    @Test func organizationsTellWhichWorkspacesWaitForKYC() {
+        let list: [[String: Any]] = [
+            ["uuid": "max", "capabilities": ["chat", "claude_max"], "api_disabled_reason": NSNull()],
+            ["uuid": "kyc", "capabilities": ["chat"], "api_disabled_reason": "kyc_pending"],
+            ["uuid": "team", "capabilities": ["chat", "raven"], "raven_type": "team", "name": "Studio"],
+            ["uuid": "api", "capabilities": ["api"], "api_disabled_reason": "other"],
+        ]
+        let found = ClaudeWeb.organizations(list)
+        #expect(found.withClaudeCode.map(\.id) == ["max", "team"])
+        #expect(found.withClaudeCode.map(\.kind) == [.personal, .team])
+        #expect(found.awaitingKYC == ["kyc"])
+    }
+
+    /// A workspace that waits for KYC is left out of automatic switching, and
+    /// only that one when the account has several.
+    @Test func aWorkspaceWaitingForKYCIsLeftOut() {
+        var one = Account(profile: Profile(accountID: "a", organizationID: "o", name: "A", email: "a@example.com", plan: "Max"))
+        one.kycPending = ["o"]
+        var two = Account(profile: Profile(accountID: "b", organizationID: "p", name: "B", email: "b@example.com", plan: "Max"))
+        two.orgs = [Org(id: "p", name: "", kind: .personal), Org(id: "t", name: "Studio", kind: .team)]
+        two.kycPending = ["p"]
+        var st = SwitcherState()
+        st.accounts = [one, two]
+        #expect(one.awaitsKYC && one.asksForKYC && st.leftOut(one))
+        #expect(st.seats.map(\.excluded) == [true, true, false])
+        #expect(st.seats.map(\.awaitsKYC) == [true, true, false])
+        #expect(!st.leftOut(two))
+    }
+}
+
 @Suite struct LimitResetsTests {
     /// claude.ai's `cedar_ember`, as its own client reads it.
     @Test func readsTheGrantsClaudeAiReports() throws {

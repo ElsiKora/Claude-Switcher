@@ -3,10 +3,12 @@ import CryptoKit
 import SQLite3
 
 /// Talks to claude.ai with an account's own web session, the way claude.ai's
-/// Settings page does, for what lives only on claude.ai: connectors and the
-/// permissions of their tools. The session is the `sessionKey` cookie Claude
-/// keeps in its cookie store, encrypted with "Claude Safe Storage" like the
-/// sign-in; it is sent to claude.ai and nowhere else.
+/// Settings page does, for what lives only on claude.ai: workspaces and
+/// whether claude.ai waits for KYC in them, limit resets, the plan's billing,
+/// connectors and the permissions of their tools. The session is the
+/// `sessionKey` cookie Claude keeps in its cookie store, encrypted with
+/// "Claude Safe Storage" like the sign-in; it is sent to claude.ai and
+/// nowhere else.
 public struct ClaudeWeb: Sendable {
     public static let base = URL(string: "https://claude.ai")!
 
@@ -97,19 +99,41 @@ public struct ClaudeWeb: Sendable {
 
     // MARK: - Workspaces
 
-    /// The account's workspaces with a plan Claude Code runs on, from
-    /// claude.ai: its own Pro or Max plan and the Team or Enterprise
-    /// workspaces it belongs to. A free personal workspace and API-only
-    /// organizations are left out: Claude Code has no limits there to use.
-    public func orgs() async throws -> [Org] {
-        try await list("/api/organizations").compactMap { o in
+    /// What claude.ai lists for an account's session.
+    public struct Organizations: Sendable, Equatable {
+        /// The workspaces with a plan Claude Code runs on: the account's own
+        /// Pro or Max plan and the Team or Enterprise workspaces it belongs
+        /// to. A free personal workspace and API-only organizations are left
+        /// out: Claude Code has no limits there to use.
+        public var withClaudeCode: [Org]
+        /// The workspaces claude.ai keeps turned off until the account
+        /// verifies its identity (KYC), whatever their plan.
+        public var awaitingKYC: [String]
+    }
+
+    public func organizations() async throws -> Organizations {
+        try await Self.organizations(list("/api/organizations"))
+    }
+
+    static func organizations(_ list: [[String: Any]]) -> Organizations {
+        var found = Organizations(withClaudeCode: [], awaitingKYC: [])
+        for o in list {
+            guard let id = o["uuid"] as? String else { continue }
+            // claude.ai turns a workspace's API off with this reason until the identity is verified.
+            if o["api_disabled_reason"] as? String == "kyc_pending" { found.awaitingKYC.append(id) }
             let capabilities = o["capabilities"] as? [String] ?? []
-            guard let id = o["uuid"] as? String, capabilities.contains("chat"),
-                  !Set(capabilities).isDisjoint(with: ["claude_pro", "claude_max", "raven"]) else { return nil }
+            guard capabilities.contains("chat"), !Set(capabilities).isDisjoint(with: ["claude_pro", "claude_max", "raven"]) else { continue }
             let raven = o["raven_type"] as? String
             let kind: Org.Kind = raven == "enterprise" ? .enterprise : raven == nil ? .personal : .team
-            return Org(id: id, name: o["name"] as? String ?? "", kind: kind)
+            found.withClaudeCode.append(Org(id: id, name: o["name"] as? String ?? "", kind: kind))
         }
+        return found
+    }
+
+    /// The plan claude.ai bills a workspace for, as its Billing settings read it.
+    /// Nil when the answer names no plan.
+    public func subscription(org: String) async throws -> Subscription? {
+        try await Subscription(json: object("/api/organizations/\(org)/subscription_details"), at: .now)
     }
 
     /// A workspace's limits and its limit resets, as claude.ai's usage page reads them.
