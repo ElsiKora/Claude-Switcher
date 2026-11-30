@@ -122,7 +122,7 @@ struct ResetsBadge: View {
 }
 
 /// A calendar and "3d": how long is left of an account's paid plan, once that
-/// ends within `Policy.subscriptionSoon`. Orange for a plan that renews then,
+/// is less than `Policy.subscriptionSoon`. Orange for a plan that renews then,
 /// red for one that ends.
 struct SubscriptionBadge: View {
     let subscription: Subscription?

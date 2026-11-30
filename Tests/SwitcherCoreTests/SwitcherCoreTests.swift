@@ -594,17 +594,19 @@ private func write(_ text: String, _ url: URL) throws {
 
 @Suite struct SubscriptionTests {
     /// A plan that renews is paid until its next charge, and shows as soon
-    /// within the last five days only.
+    /// only with fewer than seven days left.
     @Test func aRenewingPlanIsPaidUntilItsNextCharge() throws {
         let now = try #require(AnthropicAPI.date("2026-12-12T12:00:00Z"))
         let json: [String: Any] = ["status": "active", "next_charge_at": "2026-12-16T04:11:16Z", "next_charge_date": "2026-12-16",
                                    "plan_ending_at": NSNull(), "billing_interval": "monthly"]
         let plan = try #require(Subscription(json: json, at: now))
         #expect(plan.status == "active" && plan.renews && plan.endsAt == nil)
-        #expect(plan.paidThrough == AnthropicAPI.date("2026-12-16T04:11:16Z"))
+        let end = try #require(plan.paidThrough)
+        #expect(end == AnthropicAPI.date("2026-12-16T04:11:16Z"))
         #expect(plan.endsSoon(at: now))
-        #expect(!plan.endsSoon(at: now.addingTimeInterval(-2 * 86_400)))
-        #expect(!plan.endsSoon(at: now.addingTimeInterval(4 * 86_400)))
+        #expect(plan.endsSoon(at: end.addingTimeInterval(-7 * 86_400 + 1)))
+        #expect(!plan.endsSoon(at: end.addingTimeInterval(-7 * 86_400)))
+        #expect(!plan.endsSoon(at: end.addingTimeInterval(1)))
     }
 
     /// A canceled plan still paid for ends then and doesn't renew. claude.ai

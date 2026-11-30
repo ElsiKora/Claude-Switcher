@@ -37,9 +37,9 @@ public struct Subscription: Codable, Sendable, Equatable {
     /// Whether the plan goes on after `paidThrough`.
     public var renews: Bool { endsAt == nil && renewsAt != nil }
 
-    /// Whether the time paid for ends within `Policy.subscriptionSoon` of `now`.
+    /// Whether the time paid for ends sooner than `Policy.subscriptionSoon` from `now`.
     public func endsSoon(at now: Date) -> Bool {
         guard let end = paidThrough, end > now else { return false }
-        return end.timeIntervalSince(now) <= Policy.subscriptionSoon
+        return end.timeIntervalSince(now) < Policy.subscriptionSoon
     }
 }

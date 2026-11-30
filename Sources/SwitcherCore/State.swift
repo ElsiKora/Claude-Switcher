@@ -292,8 +292,8 @@ public enum Policy {
     public static let idleEvery: TimeInterval = 10 * 60
     /// Limit resets change seldom: claude.ai is asked for an account's at most this often.
     public static let resetsEvery: TimeInterval = 10 * 60
-    /// A plan whose paid time ends this soon shows how long is left next to the account.
-    public static let subscriptionSoon: TimeInterval = 5 * 86_400
+    /// A plan whose paid time ends sooner than this shows how long is left next to the account.
+    public static let subscriptionSoon: TimeInterval = 7 * 86_400
     static let activeFresh: TimeInterval = 5 * 60
     static let idleFresh: TimeInterval = idleEvery + 5 * 60
     public static let maxBackoff: TimeInterval = 30 * 60
