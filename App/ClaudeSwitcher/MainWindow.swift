@@ -127,6 +127,7 @@ struct AccountRow: View {
                 HStack(spacing: 4) {
                     Text(account.displayName)
                         .lineLimit(1)
+                    WeeklyOnlyBadge(usage: account.usage, size: 9)
                     ResetsBadge(resets: accountResets(account, in: model.state), now: model.now, size: 9)
                     SubscriptionBadge(subscription: accountPlan(account, in: model.state, now: model.now), now: model.now, size: 9)
                     if account.asksForKYC {

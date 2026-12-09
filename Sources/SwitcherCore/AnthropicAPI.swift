@@ -29,6 +29,10 @@ public struct Usage: Codable, Sendable, Equatable {
     public var extra: ExtraUsage?
     /// Limit resets the account can use by hand, when claude.ai reports them.
     public var resets: LimitResets?
+    /// claude.ai sets the account no 5-hour limit, only the weekly one: its
+    /// usage reports a week and no 5-hour window. Nil in usage read before
+    /// the switcher looked for it.
+    public var weeklyOnly: Bool?
 
     public init(session: Double, sessionReset: Date?, weekly: Double, weeklyReset: Date?, checkedAt: Date) {
         self.session = session
@@ -142,14 +146,17 @@ public struct AnthropicAPI: Sendable {
         }
         let body: Body = try await get("/api/oauth/usage", token: token)
         return Self.usage(body.five_hour?.utilization, body.five_hour?.resets_at, body.seven_day?.utilization, body.seven_day?.resets_at,
-                          extra: body.extra_usage.map { ($0.is_enabled, $0.used_credits, $0.monthly_limit, $0.currency) })
+                          extra: body.extra_usage.map { ($0.is_enabled, $0.used_credits, $0.monthly_limit, $0.currency) },
+                          weeklyOnly: body.five_hour == nil && body.seven_day != nil)
     }
 
     /// Usage as `/api/oauth/usage` and claude.ai's own usage page report it.
+    /// `weeklyOnly`: the answer has a week and no 5-hour window (`five_hour: null`).
     static func usage(_ session: Double?, _ sessionReset: String?, _ weekly: Double?, _ weeklyReset: String?,
-                      extra: (Bool?, Double?, Double?, String?)?) -> Usage {
+                      extra: (Bool?, Double?, Double?, String?)?, weeklyOnly: Bool) -> Usage {
         var usage = Usage(session: session ?? 0, sessionReset: date(sessionReset), weekly: weekly ?? 0,
                           weeklyReset: date(weeklyReset), checkedAt: .now)
+        usage.weeklyOnly = weeklyOnly
         if let (enabled, used, limit, currency) = extra {
             usage.extra = ExtraUsage(enabled: enabled ?? false, usedCents: used, limitCents: limit, currency: currency)
         }

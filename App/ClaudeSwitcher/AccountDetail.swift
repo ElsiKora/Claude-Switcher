@@ -53,9 +53,18 @@ struct AccountDetail: View {
 
             Section {
                 let forecast = model.forecast(account)
-                limitRow("5-hour limit", icon: "clock.fill", color: .blue, percent: usage?.session, reset: usage?.sessionReset,
-                         runsOut: forecast?.session,
-                         colors: LimitStyle.session(usage?.session ?? 0, threshold: model.state.threshold))
+                if usage?.weeklyOnly == true {
+                    Label {
+                        Text("No 5-hour limit")
+                        Text("claude.ai counts only the weekly limit on this account.")
+                    } icon: {
+                        SettingsIcon(systemName: "infinity", color: .indigo)
+                    }
+                } else {
+                    limitRow("5-hour limit", icon: "clock.fill", color: .blue, percent: usage?.session, reset: usage?.sessionReset,
+                             runsOut: forecast?.session,
+                             colors: LimitStyle.session(usage?.session ?? 0, threshold: model.state.threshold))
+                }
                 limitRow("Weekly limit", icon: "calendar", color: .purple, percent: usage?.weekly, reset: usage?.weeklyReset,
                          runsOut: forecast?.weekly,
                          colors: LimitStyle.week(usage?.weekly ?? 0, threshold: model.state.threshold))

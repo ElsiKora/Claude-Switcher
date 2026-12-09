@@ -93,9 +93,12 @@ struct ActiveAccountCard: View {
                             .padding(.vertical, 2)
                             .background(.quaternary, in: .capsule)
                     }
+                    WeeklyOnlyBadge(usage: usage)
                 }
-                LimitLegend(title: "5-hour", percent: usage?.session, reset: usage?.sessionReset,
-                            colors: LimitStyle.session(usage?.session ?? 0, threshold: model.state.threshold))
+                if usage?.weeklyOnly != true {
+                    LimitLegend(title: "5-hour", percent: usage?.session, reset: usage?.sessionReset,
+                                colors: LimitStyle.session(usage?.session ?? 0, threshold: model.state.threshold))
+                }
                 LimitLegend(title: "Week", percent: usage?.weekly, reset: usage?.weeklyReset,
                             colors: LimitStyle.week(usage?.weekly ?? 0, threshold: model.state.threshold))
                 if let first = model.forecast(account)?.first {
@@ -188,6 +191,7 @@ struct PanelAccountRow: View {
                         } else if !account.plan.isEmpty {
                             Text(account.plan).font(.system(size: 11)).foregroundStyle(.secondary)
                         }
+                        WeeklyOnlyBadge(usage: seat.usage)
                         ResetsBadge(resets: seat.usage?.resets, now: model.now)
                         SubscriptionBadge(subscription: seat.subscription, now: model.now)
                         if seat.awaitsKYC {
@@ -236,6 +240,7 @@ struct PanelAccountRow: View {
         if !seat.runsClaudeCode { return String(localized: "Free plan · not in rotation") }
         if let problem = seat.problem { return problem }
         if !model.hasSignIn(seat.account) { return String(localized: "Add it again to sign in") }
+        if usage?.weeklyOnly == true { return String(localized: "Week \(percentText(usage?.weekly)) · no 5-hour limit") }
         return String(localized: "5-hour \(percentText(usage?.session)) · Week \(percentText(usage?.weekly))")
     }
 }

@@ -95,7 +95,29 @@ func usageSummary(_ account: Account, now: Date) -> String {
     if account.awaitsKYC { return String(localized: "Waiting for KYC on claude.ai") }
     if let problem = account.problem { return problem }
     guard let u = account.usage?.current(at: now) else { return String(localized: "Checking usage…") }
+    if u.weeklyOnly == true { return String(localized: "Weekly \(percentText(u.weekly)) · no 5-hour limit") }
     return String(localized: "5-hour \(percentText(u.session)) · Weekly \(percentText(u.weekly))")
+}
+
+/// "Weekly": claude.ai sets this account no 5-hour limit, only the weekly one.
+struct WeeklyOnlyBadge: View {
+    let usage: Usage?
+    var size: CGFloat = 10
+
+    var body: some View {
+        if usage?.weeklyOnly == true {
+            Label { Text("Weekly") } icon: { Image(systemName: "infinity") }
+                .labelStyle(.titleAndIcon)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(.indigo)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(
+                    LinearGradient(colors: [.indigo.opacity(0.18), .purple.opacity(0.18)], startPoint: .leading, endPoint: .trailing),
+                    in: .capsule)
+                .help("No 5-hour limit: claude.ai counts only the weekly limit on this account, so it can work without a break until the week runs out.")
+        }
+    }
 }
 
 /// "↺ 2": the limit resets an account has left. Nothing when it has none.

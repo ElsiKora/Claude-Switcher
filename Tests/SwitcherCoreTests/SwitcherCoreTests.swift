@@ -636,6 +636,21 @@ private func write(_ text: String, _ url: URL) throws {
     }
 }
 
+@Suite struct WeeklyOnlyTests {
+    /// An answer with a week and no 5-hour window is an account with only the
+    /// weekly limit; usage saved before the switcher looked for it reads as unknown.
+    @Test func aWeekWithoutA5HourWindowIsWeeklyOnly() throws {
+        let only = AnthropicAPI.usage(nil, nil, 41, "2026-12-12T09:00:00Z", extra: nil, weeklyOnly: true)
+        #expect(only.weeklyOnly == true && only.session == 0 && only.weekly == 41)
+        let both = AnthropicAPI.usage(12, "2026-12-09T09:00:00Z", 41, "2026-12-12T09:00:00Z", extra: nil, weeklyOnly: false)
+        #expect(both.weeklyOnly == false)
+        let back = try JSONDecoder().decode(Usage.self, from: JSONEncoder().encode(only))
+        #expect(back.weeklyOnly == true)
+        let old = Data(#"{"session": 3, "weekly": 9, "checkedAt": 0}"#.utf8)
+        #expect(try JSONDecoder().decode(Usage.self, from: old).weeklyOnly == nil)
+    }
+}
+
 @Suite struct PlansByWorkspaceTests {
     /// Plans are kept by workspace: a team's, read once by its admin, is on
     /// every member's seat in that team, and an account's own plan only on

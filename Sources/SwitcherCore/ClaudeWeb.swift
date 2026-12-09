@@ -149,7 +149,7 @@ public struct ClaudeWeb: Sendable {
         var usage = AnthropicAPI.usage(session, sessionReset, weekly, weeklyReset, extra: e.map {
             (($0["is_enabled"] as? NSNumber)?.boolValue, ($0["used_credits"] as? NSNumber)?.doubleValue,
              ($0["monthly_limit"] as? NSNumber)?.doubleValue, $0["currency"] as? String)
-        })
+        }, weeklyOnly: body["five_hour"] as? [String: Any] == nil && body["seven_day"] as? [String: Any] != nil)
         usage.resets = LimitResets(json: body["cedar_ember"])
         return usage
     }
