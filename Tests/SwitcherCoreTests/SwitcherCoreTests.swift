@@ -111,7 +111,8 @@ private func write(_ text: String, _ url: URL) throws {
 @Suite struct ChatSyncTests {
     /// A sync into `account/org`, which keeps what it saw beside the lists.
     private func sync(_ root: URL, into account: String, _ org: String) throws -> Int {
-        try ChatSync.sessions(root: root, account: account, org: org, seenURL: root.appending(path: "chats-seen.json"))
+        try ChatSync.sessions(root: root, account: account, org: org, seenURL: root.appending(path: "chats-seen.json"),
+                              deletedRoot: root.deletingLastPathComponent().appending(path: "\(root.lastPathComponent)-deleted"))
     }
 
     @Test func copiesMissingRefreshesOlderSkipsDeleted() throws {
@@ -131,6 +132,32 @@ private func write(_ text: String, _ url: URL) throws {
         #expect(try String(contentsOf: target.appending(path: "local_2.json"), encoding: .utf8).contains("10"))
         #expect(!FileManager.default.fileExists(atPath: target.appending(path: "local_3.json").path))
         #expect(FileManager.default.fileExists(atPath: target.appending(path: "local_4.json").path))
+    }
+
+    /// A chat deleted in one account goes from every other account's list at
+    /// the next sync, also the target's own old copy, and is kept aside. One
+    /// someone worked in after the deletion stays where it is.
+    @Test func aDeletedChatGoesFromEveryAccount() throws {
+        let root = try tempDir()
+        try write("2000", root.appending(path: "a/o1/deleted_gone"))
+        try write("2000", root.appending(path: "a/o1/deleted_used"))
+        try write(#"{"lastActivityAt": 1000, "title": "old"}"#, root.appending(path: "b/o2/local_gone.json"))
+        try write(#"{"v":1,"archived":["local_gone","local_9"]}"#, root.appending(path: "b/o2/archived-sessions.idx"))
+        try write(#"{"lastActivityAt": 1500, "title": "old"}"#, root.appending(path: "c/o3/local_gone.json"))
+        try write(#"{"lastActivityAt": 3000}"#, root.appending(path: "c/o3/local_used.json"))
+        try write(#"{"lastActivityAt": 5, "title": "old"}"#, root.appending(path: "c/o3/local_new.json"))
+
+        #expect(try sync(root, into: "b", "o2") == 1)
+        let fm = FileManager.default
+        for path in ["b/o2/local_gone.json", "c/o3/local_gone.json", "b/o2/local_used.json"] {
+            #expect(!fm.fileExists(atPath: root.appending(path: path).path))
+        }
+        #expect(fm.fileExists(atPath: root.appending(path: "c/o3/local_used.json").path))
+        #expect(fm.fileExists(atPath: root.appending(path: "b/o2/local_new.json").path))
+        #expect(try archivedIDs(in: root.appending(path: "b/o2")) == ["local_9"])
+        let kept = root.deletingLastPathComponent().appending(path: "\(root.lastPathComponent)-deleted/gone")
+        #expect(try fm.contentsOfDirectory(atPath: kept.path).sorted() == ["b_o2.json", "c_o3.json"])
+        #expect(try sync(root, into: "b", "o2") == 0)
     }
 
     private func setModified(_ url: URL, _ date: Date) throws {
@@ -395,6 +422,16 @@ private func write(_ text: String, _ url: URL) throws {
 }
 
 @Suite struct TokenTests {
+    /// Claude leaves null for a token it dropped; the others still count.
+    @Test func aDroppedTokenIsSkipped() throws {
+        let key = "acct:a|c:o:aud:user:profile"
+        let plain = Data(#"{"acct:a|c:x:aud:user:profile": null, "\#(key)": {"token": "t", "expiresAt": 9000000000000}}"#.utf8)
+        #expect(try TokenCache.accessToken(fromPlain: plain, account: "a", now: .now) == "t")
+        #expect(throws: APIError.signedOut) {
+            try TokenCache.accessToken(fromPlain: Data(#"{"\#(key)": null}"#.utf8), account: "a", now: .now)
+        }
+    }
+
     @Test func picksTheNewestUnexpiredProfileToken() throws {
         let now = Date(timeIntervalSince1970: 1000)
         let cache = """
@@ -590,6 +627,30 @@ private func write(_ text: String, _ url: URL) throws {
         })
         try chrome.closeBrowser()
     }
+
+    /// Signing in again: an open Chrome's new session is seen from its file,
+    /// the profile's Chrome quits, its cookies are taken, then forgotten.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SWITCHER_REAL_CHROME"] != nil))
+    func aNewSessionIsSeenTakenAndForgotten() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let session = ChromeSession(app: URL(filePath: "/Applications/Google Chrome.app"), profile: dir.appending(path: "profile"))
+        #expect(try session.cookies().isEmpty && !session.hasSession)
+        let cookie = ClaudeWeb.BrowserCookie(name: "sessionKey", value: "test", host: ".claude.ai", path: "/", secure: true, httpOnly: true,
+                                             sameSite: 1, expires: Date(timeIntervalSince1970: (Date.now.timeIntervalSince1970 + 86_400).rounded()))
+        try FileManager.default.createDirectory(at: session.profile, withIntermediateDirectories: true)
+        let chrome = try session.headless()
+        defer { chrome.stop() }
+        try chrome.call("Storage.setCookies", ["cookies": [ChromeSession.devTools(cookie)]])
+        let deadline = Date.now.addingTimeInterval(60)
+        while !session.hasSession, Date.now < deadline { usleep(500_000) }
+        #expect(session.hasSession && session.isRunning)
+        kill(chrome.pid, SIGTERM)
+        chrome.stop()
+        #expect(try session.cookies().map(\.value) == ["test"])
+        try session.forget(session.cookies())
+        #expect(try session.cookies().isEmpty && !session.hasSession)
+    }
 }
 
 @Suite struct SubscriptionTests {
@@ -633,6 +694,72 @@ private func write(_ text: String, _ url: URL) throws {
     /// An answer without a plan's status, such as claude.ai's refusal, is no plan.
     @Test func anAnswerWithoutAStatusIsNoPlan() {
         #expect(Subscription(json: ["type": "error", "error": ["type": "permission_error"]], at: .now) == nil)
+    }
+}
+
+@Suite struct SignInAgainTests {
+    /// claude.ai's `/api/account`: who is signed in, and the plan of the workspace asked for.
+    @Test func readsWhoIsSignedIn() throws {
+        let body: [String: Any] = ["uuid": "a", "display_name": "", "full_name": "Alex", "email_address": "a@example.com", "memberships": [
+            ["organization": ["uuid": "api", "capabilities": ["api"]]],
+            ["organization": ["uuid": "p", "capabilities": ["chat", "claude_max"]]],
+            ["organization": ["uuid": "t", "capabilities": ["chat", "raven"], "raven_type": "team"]],
+        ]]
+        let max = try #require(ClaudeWeb.account(body, org: nil))
+        #expect(max.profile == Profile(accountID: "a", organizationID: "p", name: "Alex", email: "a@example.com", plan: "Max"))
+        #expect(max.orgs == ["api", "p", "t"])
+        #expect(ClaudeWeb.account(body, org: "t")?.profile.plan == "Team")
+        #expect(ClaudeWeb.account(["error": "x"], org: nil) == nil)
+    }
+
+    /// DevTools' cookies come back as they were handed over.
+    @Test func devToolsCookiesReadBack() throws {
+        let c = ClaudeWeb.BrowserCookie(name: "n", value: "v", host: ".claude.ai", path: "/", secure: true, httpOnly: true,
+                                        sameSite: 1, expires: Date(timeIntervalSince1970: 2_000_000_000))
+        #expect(ChromeSession.browserCookie(ChromeSession.devTools(c)) == c)
+        #expect(ChromeSession.browserCookie(["name": "n", "value": "v", "domain": "claude.ai", "expires": -1])?.expires == nil)
+    }
+}
+
+@Suite struct WebSignInTests {
+    /// A sign-in made in a browser, saved as Claude keeps one: encrypted, in
+    /// Chromium's schema, over the old one or from Claude's own store, whose
+    /// other cookies never come along.
+    @Test func aWebSignInReadsBackFromTheSavedStore() throws {
+        let root = try tempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storage = SafeStorage(key: Data(repeating: 7, count: 16))
+        let template = root.appending(path: "Live")
+        var db: OpaquePointer?
+        #expect(sqlite3_open(template.path, &db) == SQLITE_OK)
+        // The schema of Claude's cookie store, version 24.
+        let sql = """
+            CREATE TABLE meta(key LONGVARCHAR NOT NULL UNIQUE PRIMARY KEY, value LONGVARCHAR); INSERT INTO meta VALUES ('version', '24');
+            CREATE TABLE cookies(creation_utc INTEGER NOT NULL,host_key TEXT NOT NULL,top_frame_site_key TEXT NOT NULL,name TEXT NOT NULL,value TEXT NOT NULL,encrypted_value BLOB NOT NULL,path TEXT NOT NULL,expires_utc INTEGER NOT NULL,is_secure INTEGER NOT NULL,is_httponly INTEGER NOT NULL,last_access_utc INTEGER NOT NULL,has_expires INTEGER NOT NULL,is_persistent INTEGER NOT NULL,priority INTEGER NOT NULL,samesite INTEGER NOT NULL,source_scheme INTEGER NOT NULL,source_port INTEGER NOT NULL,last_update_utc INTEGER NOT NULL,source_type INTEGER NOT NULL,has_cross_site_ancestor INTEGER NOT NULL);
+            CREATE UNIQUE INDEX cookies_unique_index ON cookies(host_key, top_frame_site_key, has_cross_site_ancestor, name, path, source_scheme, source_port);
+            INSERT INTO cookies VALUES (1,'.claude.ai','','sessionKey','another account','','/',0,1,1,1,0,0,1,1,2,443,1,0,0);
+            """
+        #expect(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(db)
+
+        let store = Store(root: root.appending(path: "store"))
+        let file = store.signInDir("a").appending(path: "Cookies")
+        for value in ["first", "second"] {
+            let cookies = [
+                ClaudeWeb.BrowserCookie(name: "sessionKey", value: value, host: ".claude.ai", path: "/", secure: true, httpOnly: true,
+                                        sameSite: 1, expires: Date(timeIntervalSince1970: 2_000_000_000)),
+                ClaudeWeb.BrowserCookie(name: "tab", value: value, host: "claude.ai", path: "/", secure: true, httpOnly: false,
+                                        sameSite: -1, expires: nil),
+            ]
+            let bound = ClaudeWeb.BrowserCookie(name: "cf_clearance", value: "chrome's", host: ".claude.ai", path: "/", secure: true,
+                                                httpOnly: true, sameSite: 0, expires: nil)
+            try store.saveWebSignIn(cookies + [bound], account: "a", template: template, storage: storage)
+            #expect(try ClaudeWeb.browserCookies(in: file, storage: storage).sorted { $0.name < $1.name } == cookies)
+        }
+        #expect(try !Data(contentsOf: file).contains(Data("second".utf8)))
+        #expect(store.hasSignIn("a"))
+        let cache = try ClaudeDesktop.tokenCache(in: store.signInDir("a").appending(path: "config.json"))
+        #expect(try TokenCache.keys(fromEncrypted: cache, storage: storage).isEmpty)
     }
 }
 

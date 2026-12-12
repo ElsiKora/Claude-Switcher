@@ -77,7 +77,7 @@ public enum APIError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .signedOut: String(localized: "The sign-in has expired. Add the account again.")
+        case .signedOut: String(localized: "The sign-in has expired. Sign in again.")
         case .rateLimited: String(localized: "Anthropic asked to wait before checking usage again.")
         case let .status(code): String(localized: "api.anthropic.com answered \(code).")
         }
@@ -211,7 +211,8 @@ public enum TokenCache {
             var token: String
             var expiresAt: Int64
         }
-        let cache = try JSONDecoder().decode([String: Entry].self, from: plain)
+        // Claude leaves null for a token it dropped.
+        let cache = try JSONDecoder().decode([String: Entry?].self, from: plain).compactMapValues(\.self)
         let nowMS = Int64(now.timeIntervalSince1970 * 1000)
         let best = cache
             .filter { $0.key.hasPrefix("acct:\(account)|") && $0.key.contains("user:profile") && $0.value.expiresAt > nowMS }

@@ -135,11 +135,11 @@ public enum SwitchError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .noSavedSignIn: String(localized: "There is no saved sign-in for this account. Add it again.")
+        case .noSavedSignIn: String(localized: "There is no saved sign-in for this account. Sign in again.")
         case .unknownAccount: String(localized: "Unknown account.")
         case .claudeDidNotQuit: String(localized: "Claude did not quit.")
         case .claudeNotInstalled: String(localized: "Claude is not installed in Applications.")
-        case .signedOut: String(localized: "The sign-in has expired. Add the account again.")
+        case .signedOut: String(localized: "The sign-in has expired. Sign in again.")
         case .busy: String(localized: "Another switch is still running.")
         }
     }

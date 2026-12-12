@@ -14,6 +14,8 @@ public struct Store: Sendable {
     public var backupsRoot: URL { root.appending(path: "backups", directoryHint: .isDirectory) }
     public var spacesSeenURL: URL { root.appending(path: "spaces-seen.json") }
     public var chatsSeenURL: URL { root.appending(path: "chats-seen.json") }
+    /// Entries of chats deleted in one account, taken out of the others' lists.
+    public var deletedChatsRoot: URL { root.appending(path: "deleted-chats", directoryHint: .isDirectory) }
     public var scheduledSeenURL: URL { root.appending(path: "scheduled-tasks-seen.json") }
     public var safetyBackupRoot: URL { root.appending(path: "safety-backup", directoryHint: .isDirectory) }
 
@@ -28,6 +30,21 @@ public struct Store: Sendable {
 
     public func hasSignIn(_ account: String) -> Bool {
         FileManager.default.fileExists(atPath: signInDir(account).appending(path: "config.json").path)
+    }
+
+    /// Saves a claude.ai sign-in made outside Claude for `account`: its
+    /// cookies, and an empty token cache. Claude makes its own tokens from the
+    /// web session when it starts signed in as the account. `template` is a
+    /// cookie store of Claude's, for an account that has none saved.
+    public func saveWebSignIn(_ cookies: [ClaudeWeb.BrowserCookie], account: String, template: URL,
+                              storage: SafeStorage = .shared) throws {
+        let dir = signInDir(account)
+        var config = JSONObjectText.empty()
+        try config.set("oauth:tokenCacheV2", raw: JSONEncoder().encode(storage.encrypt(Data("{}".utf8)).base64EncodedString()))
+        try config.set("lastKnownAccountUuid", raw: JSONEncoder().encode(account))
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try ClaudeWeb.replaceCookies(cookies, in: dir.appending(path: "Cookies"), template: template, storage: storage)
+        try Files.writeAtomically(config.data, to: dir.appending(path: "config.json"))
     }
 
     public func loadState() -> SwitcherState {
@@ -188,7 +205,8 @@ public struct SwitchEngine: Sendable {
             report.settingsMirrored = try SettingsMirror.mirror(in: desktop, from: source, to: account)
         }
         report.chats = try ChatSync.sessions(
-            root: desktop.sessionsRoot, account: account.id, org: account.org, seenURL: store.chatsSeenURL)
+            root: desktop.sessionsRoot, account: account.id, org: account.org, seenURL: store.chatsSeenURL,
+            deletedRoot: store.deletedChatsRoot)
         // A failure here only costs the grouping into projects.
         do {
             report.projects = try ChatSync.spaces(

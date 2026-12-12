@@ -26,6 +26,13 @@ public struct ClaudeWeb: Sendable {
         self.session = session
     }
 
+    /// A claude.ai session held as cookies, such as one just made in a browser.
+    public init(cookies: [BrowserCookie], userAgent: String, session: URLSession = .shared) {
+        cookieHeader = cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+        self.userAgent = userAgent
+        self.session = session
+    }
+
     // MARK: - Requests
 
     public func get(_ path: String) async throws -> (status: Int, body: Data) {
@@ -130,6 +137,29 @@ public struct ClaudeWeb: Sendable {
         return found
     }
 
+    /// Who the session is signed in as, and the ids of every workspace it is in.
+    /// The plan is the one of workspace `org`, else of the first with a plan.
+    public func account(org: String? = nil) async throws -> (profile: Profile, orgs: [String]) {
+        guard let found = try await Self.account(object("/api/account"), org: org) else { throw APIError.status(200) }
+        return found
+    }
+
+    static func account(_ body: [String: Any], org: String?) -> (profile: Profile, orgs: [String])? {
+        guard let id = body["uuid"] as? String else { return nil }
+        let orgs = (body["memberships"] as? [[String: Any]] ?? []).compactMap { $0["organization"] as? [String: Any] }
+        func plan(_ o: [String: Any]) -> String {
+            let capabilities = o["capabilities"] as? [String] ?? []
+            if capabilities.contains("raven") { return o["raven_type"] as? String == "enterprise" ? "Enterprise" : "Team" }
+            return capabilities.contains("claude_max") ? "Max" : capabilities.contains("claude_pro") ? "Pro" : ""
+        }
+        let open = orgs.first { $0["uuid"] as? String == org } ?? orgs.first { !plan($0).isEmpty } ?? orgs.first
+        func text(_ key: String) -> String? { (body[key] as? String).flatMap { $0.isEmpty ? nil : $0 } }
+        return (Profile(accountID: id, organizationID: open?["uuid"] as? String ?? "",
+                        name: text("display_name") ?? text("full_name") ?? "", email: text("email_address") ?? "",
+                        plan: open.map(plan) ?? ""),
+                orgs.compactMap { $0["uuid"] as? String })
+    }
+
     /// The plan claude.ai bills a workspace for, as its Billing settings read it.
     /// Nil when the answer names no plan.
     public func subscription(org: String) async throws -> Subscription? {
@@ -194,6 +224,77 @@ public struct ClaudeWeb: Sendable {
         _ = encrypted.withUnsafeBytes { sqlite3_bind_blob(stmt, 1, $0.baseAddress, Int32($0.count), transient) }
         sqlite3_bind_text(stmt, 2, host, -1, transient)
         guard sqlite3_step(stmt) == SQLITE_DONE else { throw SafeStorageError.unexpectedFormat }
+    }
+
+    /// Makes `cookies` the claude.ai cookies of a saved cookie store of
+    /// Claude's, encrypted as Claude keeps them. What Cloudflare tied to
+    /// Claude itself stays. Without a store yet, an emptied copy of `template`
+    /// is the start. The store is replaced whole or not at all.
+    static func replaceCookies(_ cookies: [BrowserCookie], in store: URL, template: URL, storage: SafeStorage) throws {
+        let fm = FileManager.default
+        let isNew = !fm.fileExists(atPath: store.path)
+        let work = fm.temporaryDirectory.appending(path: "claude-switcher-cookies-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: work) }
+        try fm.copyItem(at: isNew ? template : store, to: work)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: work.path)
+
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        func run(_ sql: String) throws {
+            guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw SafeStorageError.unexpectedFormat }
+        }
+        guard sqlite3_open_v2(work.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else { throw SafeStorageError.unexpectedFormat }
+        var version = 0
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "SELECT value FROM meta WHERE key = 'version'", -1, &stmt, nil) == SQLITE_OK,
+           sqlite3_step(stmt) == SQLITE_ROW, let text = sqlite3_column_text(stmt, 0) {
+            version = Int(String(cString: text)) ?? 0
+        }
+        sqlite3_finalize(stmt)
+        stmt = nil
+
+        try run("BEGIN")
+        let bound = ChromeSession.clientBound.map { "'\($0)'" }.joined(separator: ",")
+        try run(isNew ? "DELETE FROM cookies"
+                : "DELETE FROM cookies WHERE host_key IN ('claude.ai', '.claude.ai') AND name NOT IN (\(bound))")
+        let sql = """
+            INSERT INTO cookies (creation_utc, host_key, top_frame_site_key, name, value, encrypted_value, path, expires_utc,
+                is_secure, is_httponly, last_access_utc, has_expires, is_persistent, priority, samesite, source_scheme,
+                source_port, last_update_utc, source_type, has_cross_site_ancestor)
+            VALUES (?1, ?2, '', ?3, '', ?4, ?5, ?6, ?7, ?8, ?1, ?9, ?9, 1, ?10, ?11, ?12, ?1, 0, 0)
+            """
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw SafeStorageError.unexpectedFormat }
+        defer { sqlite3_finalize(stmt) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        // Chromium counts microseconds from 1601-01-01 UTC.
+        func chromium(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 + 11_644_473_600) * 1_000_000) }
+        let now = chromium(.now)
+        for (i, c) in cookies.enumerated() where !ChromeSession.clientBound.contains(c.name) {
+            var plain = Data(c.value.utf8)
+            // From version 24 on, the plaintext starts with a SHA-256 of the cookie's host.
+            if version >= 24 { plain = Data(SHA256.hash(data: Data(c.host.utf8))) + plain }
+            let encrypted = try storage.encrypt(plain)
+            sqlite3_reset(stmt)
+            sqlite3_bind_int64(stmt, 1, now + Int64(i))
+            sqlite3_bind_text(stmt, 2, c.host, -1, transient)
+            sqlite3_bind_text(stmt, 3, c.name, -1, transient)
+            _ = encrypted.withUnsafeBytes { sqlite3_bind_blob(stmt, 4, $0.baseAddress, Int32($0.count), transient) }
+            sqlite3_bind_text(stmt, 5, c.path, -1, transient)
+            sqlite3_bind_int64(stmt, 6, c.expires.map(chromium) ?? 0)
+            sqlite3_bind_int(stmt, 7, c.secure ? 1 : 0)
+            sqlite3_bind_int(stmt, 8, c.httpOnly ? 1 : 0)
+            sqlite3_bind_int(stmt, 9, c.expires == nil ? 0 : 1)
+            sqlite3_bind_int(stmt, 10, Int32(c.sameSite))
+            sqlite3_bind_int(stmt, 11, c.secure ? 2 : 1)
+            sqlite3_bind_int(stmt, 12, c.secure ? 443 : 80)
+            guard sqlite3_step(stmt) == SQLITE_DONE else { throw SafeStorageError.unexpectedFormat }
+        }
+        sqlite3_reset(stmt)
+        try run("COMMIT")
+        // The old store's journal does not belong to the new one.
+        let journal = store.deletingLastPathComponent().appending(path: "Cookies-journal")
+        if fm.fileExists(atPath: journal.path) { try fm.removeItem(at: journal) }
+        try Files.writeAtomically(Data(contentsOf: work), to: store)
     }
 
     /// One claude.ai cookie's value, decrypted.

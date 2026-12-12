@@ -75,6 +75,13 @@ final class AppModel {
     /// Seats ("<account>/<org>") whose plan claude.ai refused: a Team member's,
     /// or a workspace on the free plan.
     private var planRefused: Set<String> = []
+    /// Accounts being read again on request (Sync Now).
+    private(set) var syncing: Set<String> = []
+    /// Accounts being signed in again in a Chrome window, and how far each is.
+    private(set) var signingIn: [String: SignInStep] = [:]
+    private var signInTasks: [String: Task<Void, Never>] = [:]
+
+    enum SignInStep { case opening, waiting, saving }
 
     let engine: SwitchEngine
     let api = AnthropicAPI(userAgent: "ClaudeSwitcher/\(AppInfo.version)")
@@ -320,15 +327,19 @@ final class AppModel {
             if let orgs = a.orgs, orgs.count > 1 {
                 for o in orgs where a.kycPending?.contains(o.id) != true {
                     let job = Job(id: a.id, isNew: false, org: o.id)
-                    if isDue(o.usage, active: a.id == current && o.id == a.org), now > backoff[job.key, default: .distantPast] { jobs.append(job) }
+                    if syncing.contains(a.id) || isDue(o.usage, active: a.id == current && o.id == a.org), now > backoff[job.key, default: .distantPast] { jobs.append(job) }
                 }
-            } else if !a.awaitsKYC, isDue(a.usage, active: a.id == current), now > backoff[a.id, default: .distantPast] {
+            } else if !a.awaitsKYC, syncing.contains(a.id) || isDue(a.usage, active: a.id == current), now > backoff[a.id, default: .distantPast] {
                 jobs.append(Job(id: a.id, isNew: false))
             }
         }
 
+        // What the person asked for first.
+        jobs = jobs.filter { syncing.contains($0.id) } + jobs.filter { !syncing.contains($0.id) }
+
         var added: Account?
-        for job in jobs {
+        for (i, job) in jobs.enumerated() {
+            defer { if !jobs[(i + 1)...].contains(where: { $0.id == job.id }) { syncing.remove(job.id) } }
             do {
                 let usage: Usage
                 if let org = job.org, let account = state.account(job.id) {
@@ -338,26 +349,24 @@ final class AppModel {
                     state.update(job.id) { a in
                         if let i = a.orgs?.firstIndex(where: { $0.id == org }) { a.orgs?[i].usage = usage; a.orgs?[i].problem = nil }
                         if a.org == org { a.usage = usage; a.problem = nil }
+                        a.signedOut = nil
                     }
                     await refreshProfile(job.id, token: nil)
                 } else {
-                    let token = try await token(for: job.id, active: current)
                     if job.isNew {
+                        let token = try await token(for: job.id, active: current)
                         let profile = try await api.profile(token: token)
                         let account = Account(profile: profile)
                         state.accounts.append(account)
                         added = account
                         record(String(localized: "Added \(account.displayName)."))
                     }
-                    await refreshProfile(job.id, token: token)
-                    var read = try await api.usage(token: token)
-                    read.resets = await resets(of: job.id)
-                    usage = read
+                    usage = try await readUsage(job.id, active: current)
                 }
                 guard let account = state.account(job.id) else { continue }
                 let seat = Seat.key(job.id, job.org ?? account.org)
                 let before = job.org == nil || job.org == account.org ? state.history[seat]?.readings.last : nil
-                if job.org == nil { state.update(job.id) { $0.usage = usage; $0.problem = nil } }
+                if job.org == nil { state.update(job.id) { $0.usage = usage; $0.problem = nil; $0.signedOut = nil } }
                 state.history[seat, default: UsageHistory()].add(usage)
                 if let extra = usage.extra, extra.enabled, let used = extra.usedCents {
                     // claude.ai reports the month so far; keeping the last amount of each day gives the days.
@@ -385,7 +394,8 @@ final class AppModel {
                 backoff[job.key] = .now.addingTimeInterval(wait)
                 log.info("usage \(job.key.prefix(8)): rate limited, next try in \(wait)s")
             } catch APIError.signedOut {
-                setProblem(job.id, org: job.org, String(localized: "Signed out. Add it again."))
+                setProblem(job.id, org: job.org, String(localized: "Signed out. Sign in again."))
+                state.update(job.id) { $0.signedOut = true }
             } catch {
                 setProblem(job.id, org: job.org, error.localizedDescription)
                 log.error("usage \(job.key.prefix(8)): \(error.localizedDescription)")
@@ -395,6 +405,7 @@ final class AppModel {
         // hour: that is how the switcher learns claude.ai's KYC is done.
         for a in state.accounts where a.asksForKYC && hasSignIn(a) && !jobs.contains(where: { $0.id == a.id }) {
             await refreshProfile(a.id, token: nil)
+            syncing.remove(a.id)
         }
         save()
 
@@ -575,6 +586,38 @@ final class AppModel {
         }.value
     }
 
+    /// The limits of an account's open workspace. Claude's token reads them;
+    /// when it is missing, expired or revoked, or the person asked for a sync,
+    /// the account's claude.ai session does, as for accounts with several
+    /// workspaces. Signed out only when neither works.
+    private func readUsage(_ id: String, active: String?) async throws -> Usage {
+        if !syncing.contains(id) {
+            do {
+                let token = try await token(for: id, active: active)
+                await refreshProfile(id, token: token)
+                var read = try await api.usage(token: token)
+                read.resets = await resets(of: id)
+                return read
+            } catch APIError.signedOut, SwitchError.noSavedSignIn {
+                profileRead[id] = nil
+            }
+        }
+        guard let account = state.account(id) else { throw APIError.signedOut }
+        let (store, ua, org) = (cookieStore(for: account), AppInfo.webUserAgent, account.org)
+        guard FileManager.default.fileExists(atPath: store.path) else { throw APIError.signedOut }
+        await refreshProfile(id, token: nil)
+        return try await Task.detached {
+            let web = try ClaudeWeb(cookieStore: store, userAgent: ua)
+            do {
+                return try await web.usage(org: org)
+            } catch APIError.signedOut {
+                // claude.ai also refuses usage where there is no plan; then the sign-in itself still works.
+                _ = try await web.organizations()
+                throw APIError.status(403)
+            }
+        }.value
+    }
+
     private func isDue(_ usage: Usage?, active: Bool) -> Bool {
         let every = Policy.interval(usage: usage, active: active, now: now)
         return usage.map { now.timeIntervalSince($0.checkedAt) >= every - 5 } ?? true
@@ -613,7 +656,7 @@ final class AppModel {
     private func refreshProfile(_ id: String, token: String?) async {
         guard profileRead[id].map({ now.timeIntervalSince($0) > 30 * 60 }) ?? true, let account = state.account(id) else { return }
         profileRead[id] = now
-        if let token, let profile = try? await api.profile(token: token),
+        if let profile = await readProfile(of: account, token: token),
            account.name != profile.name || account.email != profile.email || account.plan != profile.plan {
             state.update(id) { $0.name = profile.name; $0.email = profile.email; $0.plan = profile.plan }
             if account.name != profile.name, let renamed = state.account(id) {
@@ -653,6 +696,15 @@ final class AppModel {
             break
         }
         await refreshPlans(id)
+    }
+
+    /// Name, email and plan, with Claude's token or from the account's claude.ai session.
+    private func readProfile(of account: Account, token: String?) async -> Profile? {
+        if let token { return try? await api.profile(token: token) }
+        let (store, ua, org) = (cookieStore(for: account), AppInfo.webUserAgent, account.org)
+        let read = try? await Task.detached { try await ClaudeWeb(cookieStore: store, userAgent: ua).account(org: org).profile }.value
+        // Claude's own store can be another account's for a moment, right after a switch.
+        return read?.accountID == account.id ? read : nil
     }
 
     /// The plans of the account's workspaces: until when claude.ai has each
@@ -805,8 +857,117 @@ final class AppModel {
         }
     }
 
+    /// Reads an account again now: its name, email, plan, workspaces, KYC and
+    /// limits, as claude.ai has them this minute. Claude keeps running.
+    func sync(_ account: Account) async {
+        let id = account.id
+        guard !isDemo, !isBusy, !syncing.contains(id) else { return }
+        syncing.insert(id)
+        profileRead[id] = nil
+        resetsAskedAt[id] = nil
+        for key in [id] + account.orgIDs.map({ Seat.key(id, $0) }) {
+            backoff[key] = nil
+            strikes[key] = nil
+            planRefused.remove(key)
+        }
+        // A refresh already under way may be past this account.
+        if let refreshing { await refreshing.value }
+        if syncing.contains(id) { await refresh() }
+        syncing.remove(id)
+        guard let now = state.account(id) else { return }
+        record(now.problem.map { String(localized: "Synced \(now.displayName): \($0)") }
+               ?? String(localized: "Synced \(now.displayName) with claude.ai."))
+    }
+
+    /// Signs a saved account in again in a Chrome window of its own, while
+    /// Claude keeps working in the account it has. The window is this
+    /// account's Chrome profile (see `openInChrome`); once claude.ai is signed
+    /// in there, the window closes and the new sign-in replaces the saved one.
+    func signIn(_ account: Account) {
+        let id = account.id
+        guard !isDemo, id != active, signingIn[id] == nil else { return }
+        guard let app = chromeApp else {
+            fail(ChromeSessionError.noChrome.localizedDescription)
+            return
+        }
+        signingIn[id] = .opening
+        signInTasks[id] = Task {
+            let session = ChromeSession(app: app, profile: engine.store.browserDir(id))
+            do {
+                try await runSignIn(account, session)
+                record(String(localized: "Signed \(account.displayName) in again."))
+                signingIn[id] = nil
+                signInTasks[id] = nil
+                if let fresh = state.account(id) { await sync(fresh) }
+                return
+            } catch is CancellationError {
+                await Task.detached { try? session.quit() }.value
+            } catch {
+                fail(String(localized: "Could not sign \(account.displayName) in: \(error.localizedDescription)"))
+            }
+            signingIn[id] = nil
+            signInTasks[id] = nil
+        }
+    }
+
+    func cancelSignIn(_ account: Account) { signInTasks[account.id]?.cancel() }
+
+    private func runSignIn(_ account: Account, _ session: ChromeSession) async throws {
+        let ua = AppInfo.webUserAgent
+        /// The profile's sign-in when claude.ai takes it; nil when it does not.
+        let working: @Sendable () async throws -> (cookies: [ClaudeWeb.BrowserCookie], profile: Profile, orgs: [String])? = {
+            let cookies = try session.cookies()
+            guard cookies.contains(where: { $0.name == "sessionKey" }) else { return nil }
+            do {
+                let (profile, orgs) = try await ClaudeWeb(cookies: cookies, userAgent: ua).account()
+                return (cookies, profile, orgs)
+            } catch APIError.signedOut {
+                return nil
+            }
+        }
+        // The profile may be signed in still, or again: then no window is needed.
+        var found = try await Task.detached {
+            try session.quit()
+            let found = try await working()
+            if found?.profile.accountID == account.id { return found }
+            try session.forget(session.cookies())
+            return nil
+        }.value
+        try Task.checkCancellation()
+        if found == nil {
+            try await Task.detached { try session.open(URL(string: "https://claude.ai/login")!) }.value
+            signingIn[account.id] = .waiting
+            let opened = Date.now
+            while await !Task.detached(operation: { session.hasSession }).value {
+                try await Task.sleep(for: .seconds(2))
+                if !session.isRunning, Date.now.timeIntervalSince(opened) > 20 { break }
+            }
+            signingIn[account.id] = .saving
+            found = try await Task.detached {
+                try session.quit()
+                return try await working()
+            }.value
+        }
+        signingIn[account.id] = .saving
+        guard var found else { throw ChromeSessionError.noSession }
+        guard found.profile.accountID == account.id else {
+            let p = found.profile
+            throw ChromeSessionError.otherAccount(state.account(p.accountID)?.displayName ?? (p.email.isEmpty ? p.name : p.email))
+        }
+        try Task.checkCancellation()
+        // Claude's own files hold the sign-in of the account it has open.
+        guard account.id != active, !isBusy else { throw SwitchError.busy }
+        // Claude opens the workspace the account had open here, not the one the browser chose.
+        if found.orgs.contains(account.org), let i = found.cookies.firstIndex(where: { $0.name == "lastActiveOrg" }) {
+            found.cookies[i].value = account.org
+        }
+        let (store, template, cookies) = (engine.store, engine.desktop.cookieFiles[0], found.cookies)
+        try await Task.detached { try store.saveWebSignIn(cookies, account: account.id, template: template) }.value
+    }
+
     func remove(_ account: Account) {
         guard account.id != active else { return }
+        cancelSignIn(account)
         try? FileManager.default.removeItem(at: engine.store.signInDir(account.id))
         // Its Chrome profile holds the same sign-in.
         try? FileManager.default.removeItem(at: engine.store.browserDir(account.id))

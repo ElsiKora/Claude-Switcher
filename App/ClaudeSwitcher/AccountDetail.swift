@@ -15,6 +15,7 @@ struct AccountDetail: View {
         Form {
             Section {
                 header
+                SignInRow(account: account)
                 if account.asksForKYC {
                     LabeledContent {
                         Button("Verify in Chrome") { Task { await model.openInChrome(account, page: .home) } }
@@ -500,8 +501,77 @@ struct SwitchButton: View {
 
     var body: some View {
         Button(title) { Task { await model.switchTo(account) } }
-        .disabled(model.isBusy || !model.hasSignIn(account))
-        .help(model.hasSignIn(account) ? "Restarts Claude signed in as \(account.displayName)" : "Add the account again to sign in once more")
+        .disabled(model.isBusy || !model.hasSignIn(account) || account.signedOut == true)
+        .help(model.hasSignIn(account) && account.signedOut != true
+              ? "Restarts Claude signed in as \(account.displayName)" : "Sign in again first")
+    }
+}
+
+/// The account's saved sign-in: whether it works, Sync Now, and signing in
+/// again in a Chrome window while Claude keeps working in its own account.
+struct SignInRow: View {
+    @Environment(AppModel.self) private var model
+    let account: Account
+
+    private var isActive: Bool { account.id == model.active }
+    private var signedOut: Bool { account.signedOut == true }
+
+    var body: some View {
+        LabeledContent {
+            HStack(spacing: 8) {
+                if let step = model.signingIn[account.id] {
+                    ProgressView().controlSize(.small)
+                    Button("Cancel") { model.cancelSignIn(account) }
+                        .disabled(step == .saving)
+                } else {
+                    if !isActive {
+                        if signedOut {
+                            signInButton.buttonStyle(.borderedProminent)
+                        } else {
+                            signInButton
+                        }
+                    }
+                    Button { Task { await model.sync(account) } } label: {
+                        if model.syncing.contains(account.id) {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
+                    .disabled(model.isBusy || model.syncing.contains(account.id))
+                    .help("Reads the name, email, plan, workspaces and limits from claude.ai now.")
+                }
+            }
+            .fixedSize()
+        } label: {
+            Label {
+                Text(signedOut ? "Signed out" : "Sign-in")
+                Text(detail)
+            } icon: {
+                SettingsIcon(systemName: "person.badge.key.fill", color: signedOut ? .orange : .green)
+            }
+        }
+    }
+
+    private var signInButton: some View {
+        Button("Sign In Again…") { model.signIn(account) }
+            .help("Opens claude.ai\u{2019}s sign-in page in a Chrome window of this account\u{2019}s own. Claude keeps running.")
+    }
+
+    private var detail: String {
+        switch model.signingIn[account.id] {
+        case .opening: return String(localized: "Opening claude.ai in Chrome…")
+        case .waiting:
+            return account.email.isEmpty
+                ? String(localized: "Sign in in the Chrome window. It closes on its own within half a minute after.")
+                : String(localized: "Sign in as \(account.email) in the Chrome window. It closes on its own within half a minute after.")
+        case .saving: return String(localized: "Saving the new sign-in…")
+        case nil: break
+        }
+        if isActive { return String(localized: "Claude is signed in as this account now.") }
+        return signedOut
+            ? String(localized: "claude.ai ended this sign-in. Sign in again here; Claude keeps working in its own account.")
+            : String(localized: "Saved. Change the name on claude.ai, then sync to see it here.")
     }
 }
 

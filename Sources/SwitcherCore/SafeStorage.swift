@@ -14,8 +14,11 @@ public final class SafeStorage: Sendable {
 
     public init() {}
 
+    /// With a key of its own instead of the keychain's, for tests.
+    init(key known: Data) { key.withLock { $0 = known } }
+
     public func decrypt(_ value: Data) throws(SafeStorageError) -> Data {
-        guard value.count > 3 + kCCBlockSizeAES128, value.prefix(3) == Data("v10".utf8) else {
+        guard value.count >= 3 + kCCBlockSizeAES128, value.prefix(3) == Data("v10".utf8) else {
             throw .unexpectedFormat
         }
         return try Self.aesCBC(kCCDecrypt, value.dropFirst(3), key: appKey())

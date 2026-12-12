@@ -5,23 +5,27 @@ import CryptoKit
 /// one `local_<id>.json` per chat. The conversations themselves live in
 /// `~/.claude/projects` and are shared by all accounts, so a chat shows up in
 /// another account once its entry file is there. A `deleted_<id>` file marks
-/// a chat the user deleted; such chats are never copied back.
+/// a chat the user deleted in one account; such a chat is never copied back,
+/// and the copies the other accounts still hold go too.
 public enum ChatSync {
     /// Copies chat entries of every other account into `account/org`. Adds
-    /// missing chats and refreshes older copies, never deletes. Of all the
-    /// copies of a chat, the latest one (see `Entry.supersedes`) is the one
+    /// missing chats and refreshes older copies. A chat deleted in any account
+    /// after its last activity is deleted in all of them: its remaining copies
+    /// move to `deletedRoot/<id>/`. Of all the copies of a chat, the latest one (see `Entry.supersedes`) is the one
     /// that goes in, and the target's archived index follows its archive
     /// state. `seenURL` keeps what every chat list held at the last sync
     /// (see `Seen`), which tells the copies that changed since; it is
     /// brought up to date. Claude must be closed. Returns how many entries
     /// it wrote.
     @discardableResult
-    public static func sessions(root: URL, account: String, org: String, seenURL: URL) throws -> Int {
+    public static func sessions(root: URL, account: String, org: String, seenURL: URL, deletedRoot: URL) throws -> Int {
         let targetList = "\(account)/\(org)"
         let target = root.appending(path: account).appending(path: org, directoryHint: .isDirectory)
         let seen = Seen(contentsOf: seenURL)
         var now = Seen()
-        var deleted: Set<String> = []
+        // When each deleted chat was last deleted, and where copies of chats are.
+        var deleted: [String: Date] = [:]
+        var copies: [String: [(url: URL, list: String, activity: Int64)]] = [:]
         // The target's own copies, and the latest copy of each chat in the
         // other accounts, by chat id.
         var mine: [String: Entry] = [:]
@@ -32,7 +36,9 @@ public enum ChatSync {
                 let list = "\(accountDir.lastPathComponent)/\(dir.lastPathComponent)"
                 for name in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] {
                     if name.hasPrefix("deleted_") {
-                        deleted.insert(String(name.dropFirst("deleted_".count)))
+                        let id = String(name.dropFirst("deleted_".count))
+                        let date = deletionDate(dir.appending(path: name))
+                        deleted[id] = max(deleted[id] ?? .distantPast, date)
                         continue
                     }
                     guard name.hasPrefix("local_"), name.hasSuffix(".json") else { continue }
@@ -40,6 +46,7 @@ public enum ChatSync {
                     let id = String(name.dropFirst("local_".count).dropLast(".json".count))
                     guard let entry = Entry(url, seen: seen.lists[list]?[id]) else { continue }
                     now.note(entry, id, in: list)
+                    copies[id, default: []].append((url, list, entry.lastActivity))
                     if list == targetList {
                         mine[id] = entry
                     } else if let current = latest[id] {
@@ -51,10 +58,19 @@ public enum ChatSync {
                 }
             }
         }
+        for (id, date) in deleted {
+            // Someone worked in the chat after it was deleted elsewhere: that copy stays.
+            guard let found = copies[id],
+                  found.allSatisfy({ Date(timeIntervalSince1970: Double($0.activity) / 1000) <= date }) else { continue }
+            for copy in found {
+                try remove(copy.url, id, from: copy.list, to: deletedRoot)
+                now.lists[copy.list]?[id] = nil
+            }
+        }
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var archived = ArchivedIndex(target.appending(path: ArchivedIndex.fileName))
         var written = 0
-        for id in order where !deleted.contains(id) {
+        for id in order where deleted[id] == nil {
             guard let pick = latest[id] else { continue }
             let (src, source) = (pick.url, pick.entry)
             let dst = target.appending(path: src.lastPathComponent)
@@ -86,6 +102,25 @@ public enum ChatSync {
         try archived?.save()
         try now.save(to: seenURL)
         return written
+    }
+
+    /// When a chat was deleted: Claude writes the time, in milliseconds, into the `deleted_<id>` file.
+    private static func deletionDate(_ marker: URL) -> Date {
+        if let text = try? String(contentsOf: marker, encoding: .utf8),
+           let ms = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return Date(timeIntervalSince1970: ms / 1000)
+        }
+        return (try? marker.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+    }
+
+    /// Takes a deleted chat's entry out of a chat list, keeping the file in `root/<id>/`.
+    private static func remove(_ entry: URL, _ id: String, from list: String, to root: URL) throws {
+        let kept = root.appending(path: id).appending(path: list.replacing("/", with: "_") + ".json")
+        try Files.mirror(entry, to: kept)
+        try FileManager.default.removeItem(at: entry)
+        var index = ArchivedIndex(entry.deletingLastPathComponent().appending(path: ArchivedIndex.fileName))
+        index?.set("local_\(id)", archived: false)
+        try index?.save()
     }
 
     /// Takes the "continue" marks off every chat entry of every account, so

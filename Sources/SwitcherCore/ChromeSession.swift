@@ -1,5 +1,6 @@
 import CResponsibility
 public import Foundation
+import SQLite3
 
 /// Opens claude.ai in Google Chrome signed in as an account. Each account
 /// gets a Chrome profile of its own, apart from the person's own Chrome,
@@ -43,6 +44,91 @@ public struct ChromeSession: Sendable {
         try chrome.call("Storage.setCookies", ["cookies": cookies.filter { !Self.clientBound.contains($0.name) }.map(Self.devTools)])
         // Chrome writes its cookies into the profile as it closes.
         try chrome.closeBrowser()
+    }
+
+    // MARK: - Signing in
+
+    /// The claude.ai cookies the profile has. Chrome must not have it open.
+    public func cookies() throws -> [ClaudeWeb.BrowserCookie] {
+        guard FileManager.default.fileExists(atPath: profile.path) else { return [] }
+        let chrome = try headless()
+        defer { chrome.stop() }
+        let all = try chrome.call("Storage.getCookies")["cookies"] as? [[String: Any]] ?? []
+        try chrome.closeBrowser()
+        return all.compactMap(Self.browserCookie).filter { $0.host == "claude.ai" || $0.host == ".claude.ai" }
+    }
+
+    /// Takes `cookies` out of the profile, so claude.ai opens on its sign-in
+    /// page. It never signs out on claude.ai. Chrome must not have the profile open.
+    public func forget(_ cookies: [ClaudeWeb.BrowserCookie]) throws {
+        guard !cookies.isEmpty else { return }
+        let chrome = try headless()
+        defer { chrome.stop() }
+        // Chrome removes a cookie that is set already expired.
+        try chrome.call("Storage.setCookies", ["cookies": cookies.map { c in
+            var past = c
+            past.expires = Date(timeIntervalSince1970: 1)
+            return Self.devTools(past)
+        }])
+        try chrome.closeBrowser()
+    }
+
+    /// Whether the profile holds a claude.ai session, read from a copy of its
+    /// cookie file while Chrome has it open. Only names are read, never a
+    /// value. Chrome writes a new cookie to the file within half a minute.
+    public var hasSession: Bool {
+        let fm = FileManager.default
+        for name in ["Default/Cookies", "Default/Network/Cookies"] {
+            let file = profile.appending(path: name)
+            guard fm.fileExists(atPath: file.path) else { continue }
+            let dir = fm.temporaryDirectory.appending(path: "claude-switcher-chrome-\(UUID().uuidString)", directoryHint: .isDirectory)
+            defer { try? fm.removeItem(at: dir) }
+            guard (try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])) != nil,
+                  (try? fm.copyItem(at: file, to: dir.appending(path: "Cookies"))) != nil else { continue }
+            try? fm.copyItem(atPath: file.path + "-wal", toPath: dir.appending(path: "Cookies-wal").path)
+            var db: OpaquePointer?
+            var stmt: OpaquePointer?
+            defer {
+                sqlite3_finalize(stmt)
+                sqlite3_close(db)
+            }
+            let sql = "SELECT 1 FROM cookies WHERE name = 'sessionKey' AND host_key IN ('claude.ai', '.claude.ai')"
+            if sqlite3_open_v2(dir.appending(path: "Cookies").path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
+               sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, sqlite3_step(stmt) == SQLITE_ROW { return true }
+        }
+        return false
+    }
+
+    /// Closes the Chrome that has the profile open, as quitting it would, and
+    /// waits until it has. The person's own Chrome is never touched: the
+    /// process must run with this very profile.
+    public func quit() throws {
+        guard isRunning,
+              let target = try? FileManager.default.destinationOfSymbolicLink(atPath: profile.appending(path: "SingletonLock").path),
+              let last = target.split(separator: "-").last, let pid = pid_t(last),
+              ClaudeProcess.arguments(of: pid).contains("--user-data-dir=\(profile.path)") else { return }
+        kill(pid, SIGTERM)
+        let deadline = Date.now.addingTimeInterval(20)
+        while isRunning {
+            guard Date.now < deadline else { throw ChromeSessionError.didNotClose }
+            usleep(100_000)
+        }
+    }
+
+    /// A cookie as DevTools' `Storage.getCookies` gives it.
+    static func browserCookie(_ o: [String: Any]) -> ClaudeWeb.BrowserCookie? {
+        guard let name = o["name"] as? String, let value = o["value"] as? String, let host = o["domain"] as? String else { return nil }
+        let sameSite = switch o["sameSite"] as? String {
+        case "None": 0
+        case "Lax": 1
+        case "Strict": 2
+        default: -1
+        }
+        let expires = (o["expires"] as? NSNumber)?.doubleValue ?? -1
+        return ClaudeWeb.BrowserCookie(
+            name: name, value: value, host: host, path: o["path"] as? String ?? "/", secure: o["secure"] as? Bool ?? false,
+            httpOnly: o["httpOnly"] as? Bool ?? false, sameSite: sameSite,
+            expires: expires > 0 ? Date(timeIntervalSince1970: expires) : nil)
     }
 
     /// A Chrome with the profile and no window, driven over its DevTools pipe.
@@ -90,6 +176,8 @@ public enum ChromeSessionError: LocalizedError {
     case closed(String)
     case didNotClose
     case openFailed(Int32)
+    case noSession
+    case otherAccount(String)
 
     public var errorDescription: String? {
         switch self {
@@ -101,6 +189,8 @@ public enum ChromeSessionError: LocalizedError {
         case let .closed(method): String(localized: "Chrome closed before \(method) was done.")
         case .didNotClose: String(localized: "Chrome did not close after taking the sign-in.")
         case let .openFailed(code): String(localized: "Chrome did not open (\(code)).")
+        case .noSession: String(localized: "The Chrome window closed before claude.ai was signed in.")
+        case let .otherAccount(name): String(localized: "That was another account, \(name). Nothing was changed.")
         }
     }
 }

@@ -216,6 +216,25 @@ func subscriptionText(_ subscription: Subscription, now: Date) -> String {
         : String(localized: "Ends on \(day), \(when). It doesn\u{2019}t renew.")
 }
 
+/// Reads an account again now, and signs a saved one in again without
+/// touching the account Claude works in.
+struct AccountUpkeepItems: View {
+    @Environment(AppModel.self) private var model
+    let account: Account
+
+    var body: some View {
+        Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") { Task { await model.sync(account) } }
+            .disabled(model.isBusy || model.syncing.contains(account.id))
+        if account.id != model.active {
+            if model.signingIn[account.id] == nil {
+                Button("Sign In Again…", systemImage: "person.badge.key") { model.signIn(account) }
+            } else {
+                Button("Cancel Sign-In", systemImage: "xmark") { model.cancelSignIn(account) }
+            }
+        }
+    }
+}
+
 /// The claude.ai pages an account opens at in Chrome, signed in as it.
 struct ChromeMenuItems: View {
     @Environment(AppModel.self) private var model

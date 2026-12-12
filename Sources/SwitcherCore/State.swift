@@ -10,6 +10,8 @@ public struct Account: Codable, Sendable, Identifiable, Equatable {
     public var usage: Usage?
     /// Why usage cannot be read, e.g. the saved sign-in has expired.
     public var problem: String?
+    /// claude.ai ended the saved sign-in: the account needs a new one.
+    public var signedOut: Bool?
     /// The workspaces of an account that has more than one with Claude
     /// (personal and Team); nil for an account with one. `org` and `usage`
     /// are the one Claude has open.
