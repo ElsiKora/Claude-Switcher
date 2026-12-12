@@ -396,7 +396,10 @@ final class AppModel {
             } catch APIError.signedOut {
                 setProblem(job.id, org: job.org, String(localized: "Signed out. Sign in again."))
                 state.update(job.id) { $0.signedOut = true }
+                backoff[job.key] = .now.addingTimeInterval(Policy.idleEvery)
             } catch {
+                // Usage that cannot be read stays due: without a pause it would be asked for every 15 seconds.
+                backoff[job.key] = .now.addingTimeInterval(job.id == current ? Policy.hotEvery : Policy.idleEvery)
                 setProblem(job.id, org: job.org, error.localizedDescription)
                 log.error("usage \(job.key.prefix(8)): \(error.localizedDescription)")
             }
@@ -589,9 +592,12 @@ final class AppModel {
     /// The limits of an account's open workspace. Claude's token reads them;
     /// when it is missing, expired or revoked, or the person asked for a sync,
     /// the account's claude.ai session does, as for accounts with several
-    /// workspaces. Signed out only when neither works.
+    /// workspaces. An account with a problem starts with the session: for a
+    /// revoked token the usage endpoint answers "rate limited", which says
+    /// nothing about the sign-in. Signed out only when neither works.
     private func readUsage(_ id: String, active: String?) async throws -> Usage {
-        if !syncing.contains(id) {
+        let tokenFirst = !syncing.contains(id) && state.account(id)?.problem == nil
+        if tokenFirst {
             do {
                 let token = try await token(for: id, active: active)
                 await refreshProfile(id, token: token)
@@ -602,6 +608,18 @@ final class AppModel {
                 profileRead[id] = nil
             }
         }
+        do {
+            return try await readWebUsage(id)
+        } catch APIError.signedOut where !tokenFirst {
+            // The profile endpoint does tell a revoked token.
+            let token: String
+            do { token = try await self.token(for: id, active: active) } catch { throw APIError.signedOut }
+            _ = try await api.profile(token: token)
+            return try await api.usage(token: token)
+        }
+    }
+
+    private func readWebUsage(_ id: String) async throws -> Usage {
         guard let account = state.account(id) else { throw APIError.signedOut }
         let (store, ua, org) = (cookieStore(for: account), AppInfo.webUserAgent, account.org)
         guard FileManager.default.fileExists(atPath: store.path) else { throw APIError.signedOut }
