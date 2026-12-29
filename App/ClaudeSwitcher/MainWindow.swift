@@ -36,11 +36,15 @@ struct MainWindow: View {
                             }
                     }
                 } header: {
-                    HStack {
+                    VStack(alignment: .leading, spacing: 6) {
                         Text("Accounts")
-                        Spacer()
-                        AccountFilterMenu()
+                        if model.accounts.count > 1 {
+                            AccountFilterPicker()
+                                .frame(maxWidth: .infinity)
+                                .textCase(nil)
+                        }
                     }
+                    .padding(.bottom, 2)
                 }
                 Section("Claude Code") {
                     Label {

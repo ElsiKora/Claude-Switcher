@@ -191,6 +191,15 @@ enum AccountFilter: String, CaseIterable, Identifiable {
     static let storageKey = "accountFilter"
     var id: String { rawValue }
 
+    /// The segment's word.
+    var short: String {
+        switch self {
+        case .all: String(localized: "All")
+        case .inRotation: String(localized: "In Rotation")
+        case .outOfRotation: String(localized: "Left Out")
+        }
+    }
+
     var title: LocalizedStringKey {
         switch self {
         case .all: "All"
@@ -200,32 +209,22 @@ enum AccountFilter: String, CaseIterable, Identifiable {
     }
 }
 
-/// The filter of the account lists, with how many accounts each choice shows.
-struct AccountFilterMenu: View {
+/// The filter of the account lists: a small segmented control, each segment
+/// with how many accounts it shows.
+struct AccountFilterPicker: View {
     @Environment(AppModel.self) private var model
     @AppStorage(AccountFilter.storageKey) private var filter: AccountFilter = .all
 
     var body: some View {
-        Menu {
-            Picker("Show", selection: $filter) {
-                ForEach(AccountFilter.allCases) { f in
-                    Text("\(Text(f.title)) (\(count(f)))").tag(f)
-                }
+        Picker("Show", selection: $filter) {
+            ForEach(AccountFilter.allCases) { f in
+                Text(verbatim: "\(f.short) \(count(f))").tag(f)
             }
-            .pickerStyle(.inline)
-        } label: {
-            Label {
-                Text(filter.title)
-            } icon: {
-                Image(systemName: filter == .all ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
-            }
-            .labelStyle(.titleAndIcon)
-            .font(.system(size: 11, weight: .medium))
         }
-        .menuStyle(.button)
-        .buttonStyle(.borderless)
-        .fixedSize()
-        .help("Shows all accounts, only those automatic switching can move to, or only those it leaves out.")
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .help("All accounts, those automatic switching can move to, or those it leaves out.")
     }
 
     private func count(_ f: AccountFilter) -> Int {

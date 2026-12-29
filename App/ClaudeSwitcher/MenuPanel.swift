@@ -36,11 +36,11 @@ struct MenuPanel: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
             } else if model.accounts.count > 1 {
-                HStack {
-                    SectionTitle("Switch To")
-                    Spacer()
-                    AccountFilterMenu().padding(.trailing, 12)
-                }
+                SectionTitle("Switch To")
+                AccountFilterPicker()
+                    .padding(.horizontal, 14)
+                    .padding(.top, 2)
+                    .padding(.bottom, 4)
                 if others.isEmpty {
                     Text("No account here. Choose another filter.")
                         .font(.system(size: 12))
