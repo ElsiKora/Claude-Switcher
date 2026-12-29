@@ -39,8 +39,8 @@ struct MenuPanel: View {
                 SectionTitle("Switch To")
                 AccountFilterPicker()
                     .padding(.horizontal, 14)
-                    .padding(.top, 2)
-                    .padding(.bottom, 4)
+                    .padding(.top, 6)
+                    .padding(.bottom, 10)
                 if others.isEmpty {
                     Text("No account here. Choose another filter.")
                         .font(.system(size: 12))

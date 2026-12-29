@@ -36,7 +36,7 @@ struct MainWindow: View {
                             }
                     }
                 } header: {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 10) {
                         Text("Accounts")
                         if model.accounts.count > 1 {
                             AccountFilterPicker()
@@ -44,7 +44,7 @@ struct MainWindow: View {
                                 .textCase(nil)
                         }
                     }
-                    .padding(.bottom, 2)
+                    .padding(.bottom, 12)
                 }
                 Section("Claude Code") {
                     Label {
