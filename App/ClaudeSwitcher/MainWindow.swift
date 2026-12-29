@@ -51,7 +51,7 @@ struct MainWindow: View {
                 }
             }
             .searchable(text: $search, placement: .sidebar, prompt: "Find an account")
-            .safeAreaInset(edge: .bottom) {
+            .safeAreaBar(edge: .bottom) {
                 AddAccountButton()
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)

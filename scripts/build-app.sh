@@ -44,7 +44,12 @@ echo "built $app (build $build_number)"
 if [[ "${1:-}" == "--install" ]]; then
   dest="/Applications/Claude Switcher.app"
   running=$(pgrep -x ClaudeSwitcher || true)
-  [[ -n "$running" ]] && kill $running && sleep 1
+  if [[ -n "$running" ]]; then
+    kill $running
+    # Opened while the old one is still closing, the new one would not start.
+    for _ in {1..100}; do kill -0 $running 2>/dev/null || break; sleep 0.1; done
+    sleep 0.5
+  fi
   rm -rf "$dest"
   ditto "$app" "$dest"
   open -a "$dest"

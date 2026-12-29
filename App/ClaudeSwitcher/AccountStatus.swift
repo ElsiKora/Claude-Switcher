@@ -92,9 +92,10 @@ extension AppModel {
         return usage.peak >= state.threshold ? .full : .ready
     }
 
-    /// The accounts of one group besides the active one, as added.
+    /// The accounts of one group besides the active one, by name: №4 before №20.
     func accounts(in group: AccountStatus.Group, matching search: String = "") -> [Account] {
         accounts.filter { $0.id != active && status($0).group == group && $0.matches(search) }
+            .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
     }
 }
 

@@ -40,7 +40,10 @@ struct Avatar: View {
         return tints[sum % tints.count]
     }
 
+    /// The initials, or the number of an account named by one: "30" for "№30".
     var initials: String {
+        let number = account.displayName.drop { !$0.isLetter && !$0.isNumber }
+        if let first = number.first, first.isNumber { return String(number.prefix { $0.isNumber }.prefix(3)) }
         let words = account.displayName.split(whereSeparator: { $0 == " " || $0 == "@" || $0 == "." })
         return words.prefix(2).compactMap(\.first).map(String.init).joined().uppercased()
     }
