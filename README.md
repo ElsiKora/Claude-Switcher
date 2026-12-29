@@ -136,6 +136,10 @@ It runs in the menu bar, reads each account's 5-hour and weekly limits from Anth
   <img src="docs/assets/chats.png" width="860" alt="Every chat of every account">
 </p>
 
+<p align="center">
+  <img src="docs/assets/service.png" width="860" alt="Service mode: accounts signed in again one after another">
+</p>
+
 ## 🏗 Architecture
 
 ### System Architecture
@@ -209,7 +213,7 @@ Claude-Switcher/
 
 1. Download `Claude-Switcher.dmg` from the [latest release](https://github.com/ElsiKora/Claude-Switcher/releases/latest) and open it.
 2. Drag **Claude Switcher** onto **Applications**.
-3. The build is signed with ElsiKora's own certificate but not notarized, so macOS blocks it the first time. Open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
+3. The build is not notarized, so macOS blocks it the first time. Open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
 
 A `.zip` of the app is attached to each release too.
 
@@ -344,7 +348,7 @@ It is what the same tokens would cost through the Anthropic API, priced per repl
 <details>
 <summary><strong>Will macOS ask for keychain and Accessibility again after an update?</strong></summary>
 
-From 0.4.4 on, builds are signed with the same ElsiKora certificate, so macOS treats every update as the same app and keeps both. Earlier builds were signed ad hoc, which made each one a new app: when you update from one of them, click **Always Allow** once more, remove the old Claude Switcher from **Privacy & Security → Accessibility** with **−**, and allow it again from the menu bar panel.
+0.4.4 to 0.8.0 are signed with the same ElsiKora certificate, so macOS keeps both between them. The other builds, 0.9.0 and 0.10.0 among them, are signed ad hoc, which makes each one a new app to macOS: when you update to or from one of them, click **Always Allow** once more, remove the old Claude Switcher from **Privacy & Security → Accessibility** with **−**, and allow it again from the menu bar panel.
 
 </details>
 
