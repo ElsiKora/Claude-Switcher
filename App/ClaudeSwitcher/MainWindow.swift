@@ -24,6 +24,7 @@ struct MainWindow: View {
 
     var body: some View {
         NavigationSplitView {
+            VStack(spacing: 0) {
             List(selection: Binding(get: { model.selection }, set: { model.selection = $0 })) {
                 if search.isEmpty {
                     Section {
@@ -51,8 +52,8 @@ struct MainWindow: View {
                 }
             }
             .searchable(text: $search, placement: .sidebar, prompt: "Find an account")
-            .safeAreaBar(edge: .bottom) {
-                AddAccountButton()
+            // Below the list, not over it: rows never show through.
+            AddAccountButton()
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
