@@ -232,6 +232,7 @@ public struct SwitchEngine: Sendable {
         try safetyBackupOnce()
         let backup = try desktop.backup(into: store.backupsRoot)
         do {
+            try? ClaudeWeb.mendCookies(in: desktop.cookieFiles[0])
             return try change(desktop.activeAccount())
         } catch {
             try? desktop.restore(backup: backup)

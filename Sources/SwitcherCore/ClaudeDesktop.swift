@@ -82,6 +82,7 @@ public struct ClaudeDesktop: Sendable {
         for file in cookieFiles {
             try Files.mirror(dir.appending(path: file.lastPathComponent), to: file)
         }
+        try? ClaudeWeb.mendCookies(in: cookieFiles[0])
         try Files.writeAtomically(config.data, to: configURL)
     }
 

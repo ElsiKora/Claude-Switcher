@@ -45,8 +45,14 @@ public enum ClaudeProcess {
         guard !apps.isEmpty else { return LiveConversations() }
         let live = liveConversations()
         let title = QuitPrompt.quitAnywayTitle(app: apps.first?.bundleURL, desktop: desktop)
-        for app in apps { kill(app.processIdentifier, SIGTERM) }
-        if await waitGone(within: grace, answering: apps.map(\.processIdentifier), title: title) { return live }
+        // Claude can be opened again (its Dock icon, a link) while it closes;
+        // its files may only change once no Claude is left.
+        for _ in 0..<3 {
+            let now = running
+            for app in now { kill(app.processIdentifier, SIGTERM) }
+            guard await waitGone(within: grace, answering: now.map(\.processIdentifier), title: title) else { break }
+            if !isRunning, !helpersRunning() { return live }
+        }
         for app in running { app.forceTerminate() }
         if await waitGone(within: .seconds(10)) { return live }
         throw SwitchError.claudeDidNotQuit

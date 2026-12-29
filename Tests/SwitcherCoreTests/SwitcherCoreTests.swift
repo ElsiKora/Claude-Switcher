@@ -722,6 +722,21 @@ private func write(_ text: String, _ url: URL) throws {
 }
 
 @Suite struct WebSignInTests {
+    /// The `has_cross_site_ancestor` values in a store.
+    private func marks(_ file: URL) throws -> Set<Int32> {
+        var db: OpaquePointer?
+        var stmt: OpaquePointer?
+        defer {
+            sqlite3_finalize(stmt)
+            sqlite3_close(db)
+        }
+        #expect(sqlite3_open(file.path, &db) == SQLITE_OK)
+        #expect(sqlite3_prepare_v2(db, "SELECT has_cross_site_ancestor FROM cookies", -1, &stmt, nil) == SQLITE_OK)
+        var out: Set<Int32> = []
+        while sqlite3_step(stmt) == SQLITE_ROW { out.insert(sqlite3_column_int(stmt, 0)) }
+        return out
+    }
+
     /// A sign-in made in a browser, saved as Claude keeps one: encrypted, in
     /// Chromium's schema, over the old one or from Claude's own store, whose
     /// other cookies never come along.
@@ -757,6 +772,22 @@ private func write(_ text: String, _ url: URL) throws {
             #expect(try ClaudeWeb.browserCookies(in: file, storage: storage).sorted { $0.name < $1.name } == cookies)
         }
         #expect(try !Data(contentsOf: file).contains(Data("second".utf8)))
+        // Marked as Chromium marks a cookie of no partition, or Claude keeps its own next to it.
+        #expect(try marks(file) == [1])
+
+        // A store of an older switcher, in which Claude then signed in anew: the new key counts, and only it stays.
+        #expect(sqlite3_open(file.path, &db) == SQLITE_OK)
+        #expect(sqlite3_exec(db, """
+            UPDATE cookies SET has_cross_site_ancestor = 0;
+            INSERT INTO cookies SELECT creation_utc + 9, host_key, top_frame_site_key, name, 'new', x'', path, expires_utc, is_secure, is_httponly,
+                last_access_utc, has_expires, is_persistent, priority, samesite, source_scheme, source_port, last_update_utc, 1, 1
+                FROM cookies WHERE name = 'sessionKey';
+            """, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(db)
+        #expect(try StaleSignIn.sessionKey(in: file, storage: storage)?.hash == StaleSignIn.hash("new"))
+        try ClaudeWeb.mendCookies(in: file)
+        #expect(try marks(file) == [1])
+        #expect(try ClaudeWeb.browserCookies(in: file, storage: storage).map(\.value).sorted() == ["new", "second"])
         #expect(store.hasSignIn("a"))
         let cache = try ClaudeDesktop.tokenCache(in: store.signInDir("a").appending(path: "config.json"))
         #expect(try TokenCache.keys(fromEncrypted: cache, storage: storage).isEmpty)

@@ -83,6 +83,21 @@ final class AppModel {
 
     enum SignInStep { case opening, waiting, saving }
 
+    /// Service mode: the accounts that need a new sign-in, one after another
+    /// in Chrome, while nothing switches on its own.
+    struct Service: Equatable {
+        var since: Date
+        /// The account being signed in, or whose sign-in just failed.
+        var current: String?
+        var done: [String] = []
+        var skipped: Set<String> = []
+        /// A pause that was there before, put back at the end.
+        var pausedBefore: Date?
+    }
+    private(set) var service: Service?
+    /// Why the last sign-in of an account in service mode did not work out.
+    private(set) var signInErrors: [String: String] = [:]
+
     let engine: SwitchEngine
     let api = AnthropicAPI(userAgent: "ClaudeSwitcher/\(AppInfo.version)")
     let updates = UpdateChecker(repository: AppInfo.updateRepository)
@@ -114,6 +129,10 @@ final class AppModel {
             claudeRunning = true
             activity = Demo.activity
             cloudSetups = Demo.cloudSetups
+            if CommandLine.arguments.contains("--service") {
+                service = Service(since: .now, current: "a7", done: ["a6"])
+                signingIn["a7"] = .waiting
+            }
         } else {
             engine = SwitchEngine()
             state = Self.seatKeyed(engine.store.loadState())
@@ -138,7 +157,7 @@ final class AppModel {
     }
 
     var hasNotices: Bool {
-        error != nil || phase != nil || autoNote != nil || availableUpdate != nil || !cutOff.isEmpty || state.holdChats || (state.repair != nil && !isBusy)
+        error != nil || phase != nil || autoNote != nil || availableUpdate != nil || !cutOff.isEmpty || state.holdChats || (state.repair != nil && !isBusy) || service != nil
     }
     var activeAccount: Account? { state.account(active) }
     /// The account Claude is signed in to, in the workspace it has open.
@@ -308,6 +327,7 @@ final class AppModel {
         claudeRunning = ClaudeProcess.isRunning
         quitPromptAllowed = QuitPrompt.isAllowed
         guard !isBusy else { return }
+        if let service, now.timeIntervalSince(service.since) > Self.serviceFor { endService() }
         let desktop = engine.desktop
         let current = try? desktop.activeAccount()
         active = current
@@ -795,7 +815,7 @@ final class AppModel {
                 }
                 record(String(localized: "Claude asks to sign in to \(account.displayName) again: claude.ai calls its sign-in too old, so chats can\u{2019}t start there. Automatic switching leaves it out until it is signed in anew."), isError: true)
                 notifier.signInAgain(account, active: account.id == active, repairing: state.repair?.account == account.id)
-            } else if first, account.staleSignIn?.sessionKeyHash == key.hash {
+            } else if first, mine.isEmpty, account.staleSignIn?.sessionKeyHash == key.hash {
                 // Read again from everything Claude kept, nothing says this key is stale any more.
                 state.update(account.id) { $0.staleSignIn = nil }
             } else if let stale = account.staleSignIn, stale.sessionKeyHash != key.hash {
@@ -821,6 +841,13 @@ final class AppModel {
     /// Ends the repair by hand; automatic switching decides again.
     func endRepair() {
         guard let account = repairing else { return state.repair = nil }
+        if account.needsSignIn, account.id == active, state.repair?.checking != true {
+            state.repair?.checking = true
+            state.repair?.until = .now.addingTimeInterval(90)
+            save()
+            Task { await refresh() }
+            return
+        }
         state.repair = nil
         save()
         record(String(localized: "Done fixing \(account.displayName). Automatic switching is back on."))
@@ -829,7 +856,8 @@ final class AppModel {
 
     func extendRepair() {
         guard let repair = state.repair else { return }
-        state.repair?.until = max(repair.until, .now).addingTimeInterval(Policy.repairFor)
+        state.repair?.until = (repair.checking == true ? .now : max(repair.until, .now)).addingTimeInterval(Policy.repairFor)
+        state.repair?.checking = nil
         save()
     }
 
@@ -859,6 +887,10 @@ final class AppModel {
             continueRest(account: account.id, org: account.org)
         } else if now >= repair.until {
             state.repair = nil
+            if repair.checking == true {
+                record(String(localized: "\(account.displayName) still asks to sign in again. Automatic switching is back on."))
+                return
+            }
             record(String(localized: "30 minutes of fixing \(account.displayName) are over. Automatic switching is back on."))
         }
     }
@@ -1090,6 +1122,7 @@ final class AppModel {
             return
         }
         signingIn[id] = .opening
+        signInErrors[id] = nil
         signInTasks[id] = Task {
             let session = ChromeSession(app: app, profile: engine.store.browserDir(id))
             do {
@@ -1097,12 +1130,22 @@ final class AppModel {
                 record(String(localized: "Signed \(account.displayName) in again."))
                 signingIn[id] = nil
                 signInTasks[id] = nil
+                // The key is a new one (see runSignIn).
+                state.update(id) { $0.staleSignIn = nil }
+                if service != nil {
+                    service?.done.append(id)
+                    if service?.current == id { nextInService() }
+                }
                 if let fresh = state.account(id) { await sync(fresh) }
                 return
             } catch is CancellationError {
                 await Task.detached { try? session.quit() }.value
             } catch {
-                fail(String(localized: "Could not sign \(account.displayName) in: \(error.localizedDescription)"))
+                if service?.current == id {
+                    signInErrors[id] = error.localizedDescription
+                } else {
+                    fail(String(localized: "Could not sign \(account.displayName) in: \(error.localizedDescription)"))
+                }
             }
             signingIn[id] = nil
             signInTasks[id] = nil
@@ -1111,12 +1154,78 @@ final class AppModel {
 
     func cancelSignIn(_ account: Account) { signInTasks[account.id]?.cancel() }
 
+    // MARK: - Service mode
+
+    /// Accounts only a new sign-in brings back; the one Claude has open is signed in there.
+    func needsNewSignIn(_ a: Account) -> Bool {
+        a.id != active && !a.isBanned && (a.needsSignIn || !hasSignIn(a))
+    }
+
+    /// The accounts service mode still has to go through, by name.
+    var serviceQueue: [Account] {
+        accounts.filter { a in
+            needsNewSignIn(a) && service?.done.contains(a.id) != true && service?.skipped.contains(a.id) != true
+        }
+        .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+    }
+
+    private static let serviceFor: TimeInterval = 2 * 3600
+
+    func startService() {
+        guard service == nil else { return }
+        service = Service(since: .now, pausedBefore: state.pausedUntil)
+        if state.autoSwitch || state.spendWeekly {
+            state.pausedUntil = max(state.pausedUntil ?? .now, .now.addingTimeInterval(Self.serviceFor))
+            save()
+        }
+        record(String(localized: "Service mode is on: nothing switches on its own until you press Done, for 2 hours at most."))
+        nextInService()
+    }
+
+    func endService() {
+        guard let service else { return }
+        if let account = service.current.flatMap(state.account), signingIn[account.id] != nil { cancelSignIn(account) }
+        self.service = nil
+        signInErrors = [:]
+        state.pausedUntil = service.pausedBefore.flatMap { $0 > .now ? $0 : nil }
+        save()
+        record(String(localized: "Service mode is over: \(service.done.count) accounts signed in again."))
+        Task { await refresh() }
+    }
+
+    func skipInService() {
+        guard let id = service?.current else { return }
+        if let account = state.account(id) { cancelSignIn(account) }
+        service?.skipped.insert(id)
+        nextInService()
+    }
+
+    /// Signs in the account of the queue the person picked, or tries it again.
+    func signInForService(_ account: Account) {
+        if let id = service?.current, id != account.id, let before = state.account(id) { cancelSignIn(before) }
+        service?.skipped.remove(account.id)
+        service?.current = account.id
+        signIn(account)
+    }
+
+    private func nextInService() {
+        let next = serviceQueue.first { signingIn[$0.id] == nil }
+        service?.current = next?.id
+        if let next { signIn(next) }
+    }
+
     private func runSignIn(_ account: Account, _ session: ChromeSession) async throws {
         let ua = AppInfo.webUserAgent
-        /// The profile's sign-in when claude.ai takes it; nil when it does not.
+        // The keys this account had: Open in Chrome leaves them in the profile,
+        // claude.ai still takes them there, and Claude may not.
+        let saved = cookieStore(for: account)
+        let known = await Task.detached { [stale = account.staleSignIn?.sessionKeyHash] in
+            Set([stale, (try? StaleSignIn.sessionKey(in: saved))?.hash].compactMap(\.self))
+        }.value
+        /// The profile's new sign-in when claude.ai takes it; nil when it does not.
         let working: @Sendable () async throws -> (cookies: [ClaudeWeb.BrowserCookie], profile: Profile, orgs: [String])? = {
             let cookies = try session.cookies()
-            guard cookies.contains(where: { $0.name == "sessionKey" }) else { return nil }
+            guard let key = cookies.first(where: { $0.name == "sessionKey" }), !known.contains(StaleSignIn.hash(key.value)) else { return nil }
             do {
                 let (profile, orgs) = try await ClaudeWeb(cookies: cookies, userAgent: ua).account()
                 return (cookies, profile, orgs)
@@ -1124,7 +1233,7 @@ final class AppModel {
                 return nil
             }
         }
-        // The profile may be signed in still, or again: then no window is needed.
+        // The person may have signed in anew in the profile before: then no window is needed.
         var found = try await Task.detached {
             try session.quit()
             let found = try await working()
@@ -1205,6 +1314,11 @@ final class AppModel {
     var selection: SidebarItem?
 
     /// Claude Switcher → Settings… (⌘,): the window's own Settings page, not a second window.
+    func showService() {
+        selection = .service
+        showMainWindow?()
+    }
+
     func showSettings() {
         selection = .settings
         showMainWindow?()

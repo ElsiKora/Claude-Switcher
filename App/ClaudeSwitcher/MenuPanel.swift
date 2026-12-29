@@ -61,6 +61,10 @@ struct MenuPanel: View {
                         }
                     }
                 }
+                MenuRow(model.serviceQueue.isEmpty ? "Service Mode…" : "Service Mode: \(model.serviceQueue.count) to Sign In…",
+                        systemImage: "wrench.and.screwdriver") {
+                    model.showService()
+                }
                 MenuRow("Open Claude Switcher", systemImage: "macwindow") {
                     model.showMainWindow?()
                 }
@@ -372,13 +376,27 @@ struct PanelNotices: View {
                     Button("Allow…") { model.allowQuitPrompt() }
                 }
             }
+            if let service = model.service {
+                NoticeRow(systemImage: "wrench.and.screwdriver.fill", tint: .blue,
+                          text: String(localized: "Service mode: nothing switches on its own. Signed in \(service.done.count), \(model.serviceQueue.count) to go.")) {
+                    HStack(spacing: 10) {
+                        Button("Show") { model.showService() }
+                        Button("Done") { model.endService() }
+                            .fontWeight(.semibold)
+                    }
+                }
+            }
             if let account = model.repairing, let until = model.state.repair?.until, !model.isBusy {
                 NoticeRow(systemImage: "wrench.and.screwdriver.fill", tint: .orange,
-                          text: String(localized: "Fixing \(account.displayName). Automatic switching stays here until it works, or until \(until.formatted(date: .omitted, time: .shortened)).")) {
+                          text: model.state.repair?.checking == true
+                              ? String(localized: "Checking the new sign-in of \(account.displayName). This takes up to a minute and a half.")
+                              : String(localized: "Fixing \(account.displayName). Automatic switching stays here until it works, or until \(until.formatted(date: .omitted, time: .shortened)).")) {
                     HStack(spacing: 10) {
                         Button("+30 min") { model.extendRepair() }
-                        Button("Done") { model.endRepair() }
-                            .fontWeight(.semibold)
+                        if model.state.repair?.checking != true {
+                            Button("Done") { model.endRepair() }
+                                .fontWeight(.semibold)
+                        }
                     }
                 }
             }

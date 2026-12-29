@@ -6,6 +6,7 @@ enum SidebarItem: Hashable {
     case analytics
     case chats
     case activity
+    case service
     case settings
 }
 
@@ -31,6 +32,9 @@ struct MainWindow: View {
                         Label("Analytics", systemImage: "chart.bar.xaxis").tag(SidebarItem.analytics)
                         Label("Chats", systemImage: "bubble.left.and.bubble.right").tag(SidebarItem.chats)
                         Label("Activity", systemImage: "clock.arrow.circlepath").tag(SidebarItem.activity)
+                        Label("Service Mode", systemImage: "wrench.and.screwdriver")
+                            .badge(model.serviceQueue.count)
+                            .tag(SidebarItem.service)
                         Label("Settings", systemImage: "gearshape").tag(SidebarItem.settings)
                     }
                 }
@@ -73,6 +77,8 @@ struct MainWindow: View {
                 ChatsView()
             case .activity:
                 ActivityView()
+            case .service:
+                ServiceView()
             case .settings:
                 SettingsView()
             case nil:

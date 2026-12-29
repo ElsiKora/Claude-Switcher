@@ -237,6 +237,28 @@ public struct ClaudeWeb: Sendable {
         guard sqlite3_step(stmt) == SQLITE_DONE else { throw SafeStorageError.unexpectedFormat }
     }
 
+    /// Mends a cookie store written by Claude Switcher up to 0.9.0. Chromium
+    /// marks a cookie of no partition with `has_cross_site_ancestor` = 1;
+    /// those versions wrote 0. Claude then kept its own newer cookie next to
+    /// the old one, and at its next start it dropped the newer one in the
+    /// file: a sign-in made in Claude was lost. The old ones go, the rest get
+    /// the right mark. Claude must be closed.
+    static func mendCookies(in store: URL) throws {
+        guard FileManager.default.fileExists(atPath: store.path) else { return }
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open_v2(store.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else { throw SafeStorageError.unexpectedFormat }
+        let sql = """
+            BEGIN IMMEDIATE;
+            DELETE FROM cookies WHERE top_frame_site_key = '' AND has_cross_site_ancestor = 0 AND EXISTS (
+                SELECT 1 FROM cookies n WHERE n.host_key = cookies.host_key AND n.name = cookies.name AND n.path = cookies.path
+                    AND n.top_frame_site_key = '' AND n.has_cross_site_ancestor = 1);
+            UPDATE OR REPLACE cookies SET has_cross_site_ancestor = 1 WHERE top_frame_site_key = '' AND has_cross_site_ancestor = 0;
+            COMMIT;
+            """
+        guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw SafeStorageError.unexpectedFormat }
+    }
+
     /// Makes `cookies` the claude.ai cookies of a saved cookie store of
     /// Claude's, encrypted as Claude keeps them. What Cloudflare tied to
     /// Claude itself stays. Without a store yet, an emptied copy of `template`
@@ -272,7 +294,7 @@ public struct ClaudeWeb: Sendable {
             INSERT INTO cookies (creation_utc, host_key, top_frame_site_key, name, value, encrypted_value, path, expires_utc,
                 is_secure, is_httponly, last_access_utc, has_expires, is_persistent, priority, samesite, source_scheme,
                 source_port, last_update_utc, source_type, has_cross_site_ancestor)
-            VALUES (?1, ?2, '', ?3, '', ?4, ?5, ?6, ?7, ?8, ?1, ?9, ?9, 1, ?10, ?11, ?12, ?1, 0, 0)
+            VALUES (?1, ?2, '', ?3, '', ?4, ?5, ?6, ?7, ?8, ?1, ?9, ?9, 1, ?10, ?11, ?12, ?1, 0, 1)
             """
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw SafeStorageError.unexpectedFormat }
         defer { sqlite3_finalize(stmt) }
@@ -340,7 +362,7 @@ public struct ClaudeWeb: Sendable {
 
         let sql = """
             SELECT name, value, encrypted_value, host_key, path, is_secure, is_httponly, samesite, has_expires, expires_utc
-            FROM cookies WHERE host_key = 'claude.ai' OR host_key = '.claude.ai'
+            FROM cookies WHERE host_key = 'claude.ai' OR host_key = '.claude.ai' ORDER BY rowid
             """
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw SafeStorageError.unexpectedFormat }
         defer { sqlite3_finalize(stmt) }
@@ -358,10 +380,13 @@ public struct ClaudeWeb: Sendable {
             let expiresUTC = sqlite3_column_int64(stmt, 9)
             let expires = sqlite3_column_int(stmt, 8) != 0 && expiresUTC > 0
                 ? Date(timeIntervalSince1970: Double(expiresUTC) / 1_000_000 - 11_644_473_600) : nil
-            out.append(BrowserCookie(
+            let cookie = BrowserCookie(
                 name: name, value: value, host: String(cString: sqlite3_column_text(stmt, 3)),
                 path: String(cString: sqlite3_column_text(stmt, 4)), secure: sqlite3_column_int(stmt, 5) != 0,
-                httpOnly: sqlite3_column_int(stmt, 6) != 0, sameSite: Int(sqlite3_column_int(stmt, 7)), expires: expires))
+                httpOnly: sqlite3_column_int(stmt, 6) != 0, sameSite: Int(sqlite3_column_int(stmt, 7)), expires: expires)
+            // Of two with one name the later is in effect (see `mendCookies`).
+            out.removeAll { $0.name == cookie.name && $0.host == cookie.host && $0.path == cookie.path }
+            out.append(cookie)
         }
         return out
     }

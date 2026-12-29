@@ -196,6 +196,10 @@ public struct Repair: Codable, Sendable, Equatable {
     /// Something was wrong with the account when it began; the repair ends
     /// once nothing is. Otherwise it only ends by hand or by time.
     public var broken: Bool
+    /// The person pressed Done while the account still looked broken: it is
+    /// checked a little longer, since Claude writes a new sign-in to its
+    /// files only after half a minute.
+    public var checking: Bool?
 
     public init(account: String, until: Date, broken: Bool) {
         self.account = account

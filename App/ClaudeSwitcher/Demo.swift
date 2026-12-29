@@ -3,7 +3,7 @@ import SwitcherCore
 
 /// Made-up accounts for `--demo`, which shows the design without touching Claude.
 enum Demo {
-    /// `--select=<account id>|analytics|chats|settings|activity` opens the window on that page.
+    /// `--select=<account id>|analytics|chats|settings|activity|service` opens the window on that page.
     @MainActor static var initialSelection: SidebarItem? {
         guard let arg = CommandLine.arguments.first(where: { $0.hasPrefix("--select=") })?.dropFirst("--select=".count)
         else { return nil }
@@ -12,6 +12,7 @@ enum Demo {
         case "analytics": return .analytics
         case "chats": return .chats
         case "activity": return .activity
+        case "service": return .service
         default: return .account(String(arg))
         }
     }
@@ -41,6 +42,7 @@ enum Demo {
         st.accounts[4].usage?.weeklyOnly = true
         st.plans["org-a6"] = Subscription(status: "active", endsAt: now.addingTimeInterval(3.2 * 86_400), checkedAt: now)
         st.accounts[6].staleSignIn = StaleSignIn(sessionKeyHash: "", since: now)
+        st.accounts[3].signedOut = true
         st.accounts[7].kycPending = ["org-a8"]
         st.accounts[8].suspended = Suspension(reason: "Your account has been disabled.", since: now.addingTimeInterval(-90_000))
         st.accounts[9].markedBanned = true
