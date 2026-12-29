@@ -17,71 +17,47 @@ struct MainWindow: View {
     static let id = "accounts"
 
     @Environment(AppModel.self) private var model
-    @AppStorage(AccountFilter.storageKey) private var filter: AccountFilter = .all
+    @State private var search = ""
+    @AppStorage("showsInRotation") private var showsInRotation = true
+    @AppStorage("showsNeedsYou") private var showsNeedsYou = true
+    @AppStorage("showsLeftOut") private var showsLeftOut = false
 
     var body: some View {
         NavigationSplitView {
             List(selection: Binding(get: { model.selection }, set: { model.selection = $0 })) {
-                Section {
-                    ForEach(model.accounts(filter)) { account in
-                        AccountRow(account: account)
-                            .tag(SidebarItem.account(account.id))
-                            .contextMenu {
-                                Button("Use as Reference Account") { model.setReference(model.state.seat(of: account)?.id) }
-                                    .disabled(model.referenceSeat?.id == model.state.seat(of: account)?.id)
-                                Divider()
-                                AccountUpkeepItems(account: account)
-                                Divider()
-                                ChromeMenuItems(account: account)
-                            }
+                if search.isEmpty {
+                    Section {
+                        Label("Analytics", systemImage: "chart.bar.xaxis").tag(SidebarItem.analytics)
+                        Label("Chats", systemImage: "bubble.left.and.bubble.right").tag(SidebarItem.chats)
+                        Label("Activity", systemImage: "clock.arrow.circlepath").tag(SidebarItem.activity)
+                        Label("Settings", systemImage: "gearshape").tag(SidebarItem.settings)
                     }
-                } header: {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Accounts")
-                        if model.accounts.count > 1 {
-                            AccountFilterPicker()
-                                .frame(maxWidth: .infinity)
-                                .textCase(nil)
+                }
+                if let active = model.activeAccount, active.matches(search) {
+                    Section("Active") { row(active) }
+                }
+                ForEach(AccountStatus.Group.allCases) { group in
+                    let accounts = model.accounts(in: group, matching: search)
+                    if !accounts.isEmpty {
+                        Section(isExpanded: search.isEmpty ? shows(group) : .constant(true)) {
+                            ForEach(accounts) { row($0) }
+                        } header: {
+                            HStack(spacing: 5) {
+                                Text(group.title)
+                                Text(verbatim: "\(accounts.count)").foregroundStyle(.tertiary).monospacedDigit()
+                            }
                         }
                     }
-                    .padding(.bottom, 12)
-                }
-                Section("Claude Code") {
-                    Label {
-                        Text("Analytics")
-                    } icon: {
-                        SettingsIcon(systemName: "chart.bar.xaxis", color: .teal)
-                    }
-                    .tag(SidebarItem.analytics)
-                    Label {
-                        Text("Chats")
-                    } icon: {
-                        SettingsIcon(systemName: "bubble.left.and.bubble.right.fill", color: .purple)
-                    }
-                    .tag(SidebarItem.chats)
-                }
-                Section {
-                    Label {
-                        Text("Activity")
-                    } icon: {
-                        SettingsIcon(systemName: "clock.arrow.circlepath", color: .gray)
-                    }
-                    .tag(SidebarItem.activity)
-                    Label {
-                        Text("Settings")
-                    } icon: {
-                        SettingsIcon(systemName: "gearshape.fill", color: .gray)
-                    }
-                    .tag(SidebarItem.settings)
                 }
             }
+            .searchable(text: $search, placement: .sidebar, prompt: "Find an account")
             .safeAreaInset(edge: .bottom) {
                 AddAccountButton()
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 300)
+            .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 320)
         } detail: {
             switch model.selection ?? defaultSelection {
             case let .account(id):
@@ -112,6 +88,27 @@ struct MainWindow: View {
 }
 
 extension MainWindow {
+    private func row(_ account: Account) -> some View {
+        AccountRow(account: account)
+            .tag(SidebarItem.account(account.id))
+            .contextMenu {
+                AccountUpkeepItems(account: account)
+                Divider()
+                Button("Use as Reference Account", systemImage: "star") { model.setReference(model.state.seat(of: account)?.id) }
+                    .disabled(model.referenceSeat?.id == model.state.seat(of: account)?.id)
+                Divider()
+                ChromeMenuItems(account: account)
+            }
+    }
+
+    private func shows(_ group: AccountStatus.Group) -> Binding<Bool> {
+        switch group {
+        case .inRotation: $showsInRotation
+        case .needsYou: $showsNeedsYou
+        case .leftOut: $showsLeftOut
+        }
+    }
+
     /// The signed-in account, else the first one; nil only without accounts.
     var defaultSelection: SidebarItem? {
         (model.active ?? model.accounts.first?.id).map(SidebarItem.account)
@@ -122,54 +119,20 @@ struct AccountRow: View {
     @Environment(AppModel.self) private var model
     let account: Account
 
-    /// "Active", or its limits; with the workspace open for an account that has several.
-    private var rowSubtitle: String {
-        if account.isBanned || account.staleSignIn != nil { return usageSummary(account, now: model.now) }
-        if account.awaitsKYC { return String(localized: "Waiting for KYC on claude.ai") }
-        if !account.runsClaudeCode {
-            return account.id == model.active ? String(localized: "Active · free plan") : String(localized: "Free plan · not in rotation")
-        }
-        let state = account.id == model.active ? String(localized: "Active") : usageSummary(account, now: model.now)
-        guard let org = account.orgs?.first(where: { $0.id == account.org }), (account.orgs?.count ?? 0) > 1 else { return state }
-        return "\(state) · \(org.label)"
-    }
-
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 9) {
             AccountRings(account: account, size: 30)
             VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
-                    Text(account.displayName)
-                        .lineLimit(1)
-                    WeeklyOnlyBadge(usage: account.usage, size: 9)
-                    ResetsBadge(resets: accountResets(account, in: model.state), now: model.now, size: 9)
-                    SubscriptionBadge(subscription: accountPlan(account, in: model.state, now: model.now), now: model.now, size: 9)
-                    BannedBadge(account: account, size: 9)
-                    if account.asksForKYC {
-                        KYCBadge(size: 9)
-                    }
-                    if model.state.leftOut(account) {
-                        Image(systemName: "hand.raised.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .help("Left out of automatic switching")
-                    }
+                HStack(spacing: 6) {
+                    Text(account.displayName).lineLimit(1)
+                    AccountMarks(usage: account.usage, resets: accountResets(account, in: model.state),
+                                 subscription: accountPlan(account, in: model.state, now: model.now), now: model.now)
                 }
-                Text(rowSubtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                StatusLine(account: account)
             }
             Spacer(minLength: 0)
-            if account.problem != nil {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                    .imageScale(.small)
-            } else if account.id == model.active {
-                Circle().fill(.green).frame(width: 7, height: 7)
-            }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
     }
 }
 
@@ -187,33 +150,49 @@ struct EmptyDetail: View {
     }
 }
 
+/// What the switcher did, newest first, by day.
 struct ActivityView: View {
     @Environment(AppModel.self) private var model
 
+    private var days: [(day: Date, items: [Activity])] {
+        Dictionary(grouping: model.activity) { Calendar.current.startOfDay(for: $0.date) }
+            .map { (day: $0.key, items: $0.value) }
+            .sorted { $0.day > $1.day }
+    }
+
     var body: some View {
         Form {
-            if model.activity.isEmpty {
-                Text("Switches, new sign-ins and imported chats show up here.")
-                    .foregroundStyle(.secondary)
-            } else {
-                Section {
-                    ForEach(model.activity) { item in
-                        LabeledContent {
-                            Text(item.date.resetText)
+            ForEach(days, id: \.day) { day in
+                Section(title(day.day)) {
+                    ForEach(day.items) { item in
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Image(systemName: item.isError ? "exclamationmark.triangle.fill" : "checkmark.circle")
+                                .foregroundStyle(item.isError ? AnyShapeStyle(.orange) : AnyShapeStyle(.tertiary))
+                            Text(item.text)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 12)
+                            Text(item.date.formatted(date: .omitted, time: .shortened))
                                 .monospacedDigit()
-                        } label: {
-                            Label {
-                                Text(item.text)
-                            } icon: {
-                                Image(systemName: item.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                                    .foregroundStyle(item.isError ? .orange : .green)
-                            }
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
             }
         }
         .formStyle(.grouped)
+        .overlay {
+            if model.activity.isEmpty {
+                ContentUnavailableView("Nothing Yet", systemImage: "clock.arrow.circlepath",
+                                       description: Text("Switches, new sign-ins and imported chats show up here."))
+            }
+        }
         .navigationTitle("Activity")
+    }
+
+    private func title(_ day: Date) -> String {
+        if Calendar.current.isDateInToday(day) { return String(localized: "Today") }
+        if Calendar.current.isDateInYesterday(day) { return String(localized: "Yesterday") }
+        return day.formatted(.dateTime.weekday(.wide).day().month(.wide))
     }
 }

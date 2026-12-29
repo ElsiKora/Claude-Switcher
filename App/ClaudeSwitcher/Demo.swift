@@ -31,7 +31,19 @@ enum Demo {
             account("a3", "Side project", "side@example.com", "Pro", 47, 91, sessionIn: 2, weekIn: 110),
             // A free account: shown, never rotated to.
             account("a4", "Old free", "free@example.com", "", 0, 0, sessionIn: 5, weekIn: 160),
+            account("a5", "Research", "research@example.com", "Max", 0, 34, sessionIn: 5, weekIn: 90),
+            account("a6", "Client work", "client@example.com", "Pro", 12, 40, sessionIn: 3, weekIn: 50),
+            account("a7", "Old laptop", "laptop@example.com", "Pro", 0, 0, sessionIn: 5, weekIn: 100),
+            account("a8", "Second studio", "studio2@example.com", "Max", 0, 0, sessionIn: 5, weekIn: 100),
+            account("a9", "Tests", "tests@example.com", "Pro", 0, 0, sessionIn: 5, weekIn: 100),
+            account("a10", "Archive", "archive@example.com", "Pro", 0, 0, sessionIn: 5, weekIn: 100),
         ]
+        st.accounts[4].usage?.weeklyOnly = true
+        st.plans["org-a6"] = Subscription(status: "active", endsAt: now.addingTimeInterval(3.2 * 86_400), checkedAt: now)
+        st.accounts[6].staleSignIn = StaleSignIn(sessionKeyHash: "", since: now)
+        st.accounts[7].kycPending = ["org-a8"]
+        st.accounts[8].suspended = Suspension(reason: "Your account has been disabled.", since: now.addingTimeInterval(-90_000))
+        st.accounts[9].markedBanned = true
         st.accounts[0].usage?.extra = ExtraUsage(enabled: true, usedCents: 4_210, limitCents: 20_000, currency: "USD")
         st.accounts[1].usage?.extra = ExtraUsage(enabled: false, usedCents: nil, limitCents: nil, currency: nil)
         // Limit resets claude.ai gave: two 5-hour resets of three, and a Fable reset.

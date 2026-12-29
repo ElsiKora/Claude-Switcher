@@ -12,181 +12,122 @@ struct AccountDetail: View {
     private var usage: Usage? { account.usage?.current(at: model.now) }
 
     var body: some View {
+        let seats = model.state.seats.filter { $0.account.id == account.id }
         Form {
             Section {
-                header
-                SignInRow(account: account)
-                BannedRow(account: account)
-                if account.asksForKYC {
-                    LabeledContent {
-                        Button("Verify in Chrome") { Task { await model.openInChrome(account, page: .home) } }
-                            .disabled(model.chromeApp == nil || !model.hasSignIn(account))
-                    } label: {
-                        Label {
-                            Text("Identity verification required")
-                            Text("claude.ai asks this account to verify its identity (KYC) and keeps it turned off until then. Claude Switcher leaves it out of automatic switching, doesn\u{2019}t read its usage, and checks claude.ai again every half hour.")
-                        } icon: {
-                            SettingsIcon(systemName: "person.text.rectangle.fill", color: .red)
-                        }
-                    }
+                VStack(alignment: .leading, spacing: 16) {
+                    header
+                    if model.hasNotices { PanelNotices().padding(.horizontal, -14) }
+                    StatusCard(account: account)
+                    limits
                 }
-                if !account.runsClaudeCode {
-                    Label {
-                        Text("Not in rotation")
-                        Text("This account is on the free plan, and Claude Code needs Pro, Max, Team or Enterprise. Claude Switcher shows it and keeps its chats, but never switches to it on its own.")
-                    } icon: {
-                        SettingsIcon(systemName: "nosign", color: .orange)
-                    }
-                }
-                if (account.orgs?.count ?? 0) <= 1 && model.state.excludeEnterprise && account.isEnterprise {
-                    Label {
-                        Text("Not in rotation")
-                        Text("Enterprise accounts are left out of automatic switching in Settings. Switch to this one by hand when you want to use it.")
-                    } icon: {
-                        SettingsIcon(systemName: "building.2.fill", color: .teal)
-                    }
-                }
+                .padding(.vertical, 6)
             }
-            Notices()
 
             if (account.orgs?.count ?? 0) > 1 {
                 WorkspacesSection(account: account)
             }
-
-            Section {
-                let forecast = model.forecast(account)
-                if usage?.weeklyOnly == true {
-                    Label {
-                        Text("No 5-hour limit")
-                        Text("claude.ai counts only the weekly limit on this account.")
-                    } icon: {
-                        SettingsIcon(systemName: "infinity", color: .indigo)
-                    }
-                } else {
-                    limitRow("5-hour limit", icon: "clock.fill", color: .blue, percent: usage?.session, reset: usage?.sessionReset,
-                             runsOut: forecast?.session,
-                             colors: LimitStyle.session(usage?.session ?? 0, threshold: model.state.threshold))
-                }
-                limitRow("Weekly limit", icon: "calendar", color: .purple, percent: usage?.weekly, reset: usage?.weeklyReset,
-                         runsOut: forecast?.weekly,
-                         colors: LimitStyle.week(usage?.weekly ?? 0, threshold: model.state.threshold))
-            } header: {
-                if let org = account.orgs?.first(where: { $0.id == account.org }), (account.orgs?.count ?? 0) > 1 {
-                    Text("Usage in \(org.label)")
-                } else {
-                    Text("Usage")
-                }
-            } footer: {
-                if let checked = account.usage?.checkedAt {
-                    Text("Checked \(checked.formatted(.relative(presentation: .named))).")
-                }
-            }
-
-            ForEach(model.state.seats.filter { $0.account.id == account.id }) { seat in
+            ForEach(seats) { seat in
                 if let subscription = seat.subscription {
                     SubscriptionSection(seat: seat, subscription: subscription)
                 }
             }
-
-            ForEach(model.state.seats.filter { $0.account.id == account.id }) { seat in
-                ResetsSection(seat: seat)
-            }
-
-            ForEach(model.state.seats.filter { $0.account.id == account.id }) { seat in
-                SetupSection(seat: seat)
-            }
-
-            if !isActive {
-                Section {
-                    Button("Remove Account…", role: .destructive) { confirmingRemove = true }
-                } footer: {
-                    Text("Removes the saved sign-in from this Mac. The account itself and its chats stay.")
-                }
-            }
+            ForEach(seats) { ResetsSection(seat: $0) }
+            ForEach(seats) { SetupSection(seat: $0) }
         }
         .formStyle(.grouped)
         .navigationTitle(account.displayName)
+        .toolbar(removing: .title)
+        .toolbar { toolbar }
         .confirmationDialog("Remove \(account.displayName)?", isPresented: $confirmingRemove) {
             Button("Remove", role: .destructive) { model.remove(account) }
         } message: {
-            Text("To use it again, add it with Add Account and sign in once more.")
+            Text("Removes the saved sign-in from this Mac. The account itself and its chats stay. To use it again, add it with Add Account and sign in once more.")
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarSpacer(.flexible, placement: .primaryAction)
+        ToolbarItemGroup(placement: .primaryAction) {
+            Button { Task { await model.sync(account) } } label: {
+                if model.syncing.contains(account.id) {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
+                }
+            }
+            .disabled(model.isBusy || model.syncing.contains(account.id))
+            .help("Reads the name, email, plan, workspaces and limits from claude.ai now.")
+            Menu { ChromeMenuItems(account: account) } label: { Label("Open in Chrome", systemImage: "globe") }
+                .help("Opens claude.ai in Google Chrome, signed in as \(account.displayName), in a Chrome profile of its own.")
+            Menu {
+                AccountUpkeepItems(account: account)
+                Divider()
+                Button("Use as Reference Account", systemImage: "star") { model.setReference(model.state.seat(of: account)?.id) }
+                    .disabled(model.referenceSeat?.id == model.state.seat(of: account)?.id)
+                if !isActive {
+                    Divider()
+                    Button("Remove Account…", systemImage: "trash", role: .destructive) { confirmingRemove = true }
+                }
+            } label: {
+                Label("More", systemImage: "ellipsis")
+            }
+            .help("More for this account")
         }
     }
 
     private var header: some View {
         HStack(spacing: 14) {
-            AccountRings(account: account, size: 84)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(account.displayName).font(.title2.weight(.semibold))
-                    if !account.plan.isEmpty {
-                        Text(account.plan)
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(.quaternary, in: .capsule)
-                    } else if !account.runsClaudeCode {
-                        Text("Free")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.orange)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(.orange.opacity(0.15), in: .capsule)
-                    }
+            Avatar(account: account, size: 56)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(account.displayName).font(.title.weight(.semibold)).lineLimit(1)
+                    if !account.plan.isEmpty { Chip(text: account.plan) }
                 }
                 if !account.email.isEmpty, account.email != account.displayName {
-                    Text(account.email).foregroundStyle(.secondary)
-                }
-                // While claude.ai waits for KYC, api.anthropic.com's refusal says less than the line below.
-                if let problem = account.problem, !account.awaitsKYC {
-                    Label(problem, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                        .font(.callout)
+                    Text(account.email).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }
-            Spacer()
-            Menu {
-                ChromeMenuItems(account: account)
-            } label: {
-                Label("Open in Chrome", systemImage: "globe")
-            }
-            .fixedSize()
-            .controlSize(.large)
-            .help("Opens claude.ai in Google Chrome, signed in as \(account.displayName), in a Chrome profile of its own.")
+            Spacer(minLength: 12)
             if isActive {
-                Label("Active", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
+                Label("Active in Claude", systemImage: "checkmark.circle.fill")
                     .font(.callout.weight(.medium))
-            } else {
+                    .foregroundStyle(.green)
+            } else if !account.needsRepair {
+                // An account that can't work has its buttons in the card below.
                 SwitchButton(account: account)
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
             }
         }
-        .padding(.vertical, 6)
     }
 
-    private func limitRow(_ title: LocalizedStringKey, icon: String, color: Color, percent: Double?, reset: Date?, runsOut: Date?,
-                          colors: [Color]) -> some View {
-        LabeledContent {
-            HStack(spacing: 10) {
-                UsageBar(percent: percent, threshold: model.state.threshold, height: 6, colors: colors)
-                    .frame(width: 140)
-                Text(percentText(percent))
-                    .monospacedDigit()
-                    .frame(width: 42, alignment: .trailing)
-            }
-        } label: {
-            Label {
-                Text(title)
-                switch (reset, runsOut) {
-                case let (reset?, out?): Text("Runs out about \(out.resetText) at this pace · resets \(reset.resetText)")
-                case let (nil, out?): Text("Runs out about \(out.resetText) at this pace")
-                case let (reset?, nil): Text("Resets \(reset.resetText)")
-                case (nil, nil): EmptyView()
+    private var limits: some View {
+        let forecast = model.forecast(account)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                if usage?.weeklyOnly == true {
+                    NoSessionLimitTile()
+                } else {
+                    LimitTile(title: "5-hour limit", symbol: "clock", percent: usage?.session, reset: usage?.sessionReset, runsOut: forecast?.session,
+                              colors: LimitStyle.session(usage?.session ?? 0, threshold: model.state.threshold))
                 }
-            } icon: {
-                SettingsIcon(systemName: icon, color: color)
+                LimitTile(title: "Weekly limit", symbol: "calendar", percent: usage?.weekly, reset: usage?.weeklyReset, runsOut: forecast?.weekly,
+                          colors: LimitStyle.week(usage?.weekly ?? 0, threshold: model.state.threshold))
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            if let checked = account.usage?.checkedAt {
+                let ago = checked.formatted(.relative(presentation: .named))
+                Group {
+                    if let org = account.orgs?.first(where: { $0.id == account.org }), (account.orgs?.count ?? 0) > 1 {
+                        Text("Usage in \(org.label), checked \(ago).")
+                    } else {
+                        Text("Checked \(ago).")
+                    }
+                }
+                .font(.footnote)
+                .foregroundStyle(.tertiary)
             }
         }
     }
@@ -501,108 +442,11 @@ struct SwitchButton: View {
     var title: LocalizedStringKey = "Switch to This Account"
 
     var body: some View {
-        Button(title) { Task { await model.switchTo(account) } }
-        .disabled(model.isBusy || !model.hasSignIn(account) || account.needsSignIn)
-        .help(model.hasSignIn(account) && !account.needsSignIn
-              ? "Restarts Claude signed in as \(account.displayName)" : "Sign in again first")
-    }
-}
-
-/// Banned by hand, and what claude.ai says when it suspended the account.
-struct BannedRow: View {
-    @Environment(AppModel.self) private var model
-    let account: Account
-
-    var body: some View {
-        if let suspension = account.suspended {
-            Label {
-                Text("Suspended by claude.ai")
-                Text("\(suspension.reason) Since \(suspension.since.formatted(.dateTime.day().month(.abbreviated).hour().minute())). Automatic switching leaves it out; Claude Switcher checks claude.ai every half hour and puts it back when the suspension ends.")
-            } icon: {
-                SettingsIcon(systemName: "nosign", color: .red)
-            }
-        }
-        Toggle(isOn: Binding(get: { account.markedBanned == true }, set: { model.setBanned(account, $0) })) {
-            Label {
-                Text("Banned")
-                Text("Leaves the account out of automatic switching and stops reading its usage, until you turn this off.")
-            } icon: {
-                SettingsIcon(systemName: "nosign", color: account.markedBanned == true ? .red : .gray)
-            }
-        }
-    }
-}
-
-/// The account's saved sign-in: whether it works, Sync Now, and signing in
-/// again in a Chrome window while Claude keeps working in its own account.
-struct SignInRow: View {
-    @Environment(AppModel.self) private var model
-    let account: Account
-
-    private var isActive: Bool { account.id == model.active }
-    private var signedOut: Bool { account.needsSignIn }
-
-    var body: some View {
-        LabeledContent {
-            HStack(spacing: 8) {
-                if let step = model.signingIn[account.id] {
-                    ProgressView().controlSize(.small)
-                    Button("Cancel") { model.cancelSignIn(account) }
-                        .disabled(step == .saving)
-                } else {
-                    if !isActive {
-                        if signedOut {
-                            signInButton.buttonStyle(.borderedProminent)
-                        } else {
-                            signInButton
-                        }
-                    }
-                    Button { Task { await model.sync(account) } } label: {
-                        if model.syncing.contains(account.id) {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                    }
-                    .disabled(model.isBusy || model.syncing.contains(account.id))
-                    .help("Reads the name, email, plan, workspaces and limits from claude.ai now.")
-                }
-            }
-            .fixedSize()
-        } label: {
-            Label {
-                Text(account.staleSignIn != nil ? "Sign-in too old" : signedOut ? "Signed out" : "Sign-in")
-                Text(detail)
-            } icon: {
-                SettingsIcon(systemName: "person.badge.key.fill", color: signedOut ? .orange : .green)
-            }
-        }
-    }
-
-    private var signInButton: some View {
-        Button("Sign In Again…") { model.signIn(account) }
-            .help("Opens claude.ai\u{2019}s sign-in page in a Chrome window of this account\u{2019}s own. Claude keeps running.")
-    }
-
-    private var detail: String {
-        switch model.signingIn[account.id] {
-        case .opening: return String(localized: "Opening claude.ai in Chrome…")
-        case .waiting:
-            return account.email.isEmpty
-                ? String(localized: "Sign in in the Chrome window. It closes on its own within half a minute after.")
-                : String(localized: "Sign in as \(account.email) in the Chrome window. It closes on its own within half a minute after.")
-        case .saving: return String(localized: "Saving the new sign-in…")
-        case nil: break
-        }
-        if isActive { return String(localized: "Claude is signed in as this account now.") }
-        if account.staleSignIn != nil {
-            return isActive
-                ? String(localized: "claude.ai calls this sign-in too old, so Claude shows \u{201C}Sign in again\u{201D}. Sign in in Claude, or switch to another account.")
-                : String(localized: "claude.ai calls this sign-in too old, so Claude would show \u{201C}Sign in again\u{201D}. Sign in again here; Claude keeps working in its own account.")
-        }
-        return signedOut
-            ? String(localized: "claude.ai ended this sign-in. Sign in again here; Claude keeps working in its own account.")
-            : String(localized: "Saved. Change the name on claude.ai, then sync to see it here.")
+        Button(account.needsRepair ? "Open in Claude to Fix" : title) { Task { await model.switchTo(account) } }
+        .disabled(model.isBusy || !model.hasSignIn(account))
+        .help(!model.hasSignIn(account) ? "Sign in again first"
+              : account.needsRepair ? "Restarts Claude in \(account.displayName) and stays there while you fix it, for 30 minutes at most"
+              : "Restarts Claude signed in as \(account.displayName)")
     }
 }
 

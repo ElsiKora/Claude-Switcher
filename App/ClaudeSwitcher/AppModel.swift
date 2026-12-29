@@ -132,31 +132,13 @@ final class AppModel {
         accounts.filter { $0.id == active } + accounts.filter { $0.id != active }
     }
 
-    /// Whether automatic switching can move to the account now: it runs Claude
-    /// Code, has a working sign-in, and nothing leaves it out (by hand,
-    /// Enterprise, KYC, banned, suspended, a sign-in too old).
-    func inRotation(_ account: Account) -> Bool {
-        account.runsClaudeCode && !state.leftOut(account) && !account.needsSignIn && hasSignIn(account) && account.problem == nil
-    }
-
-    /// The accounts a filter shows, the active one first; the active one always.
-    func accounts(_ filter: AccountFilter) -> [Account] {
-        sortedAccounts.filter { a in
-            switch filter {
-            case .all: true
-            case .inRotation: a.id == active || inRotation(a)
-            case .outOfRotation: a.id == active || !inRotation(a)
-            }
-        }
-    }
-
     /// Every account in every workspace, the active account's first.
     var sortedSeats: [Seat] {
         sortedAccounts.flatMap { a in state.seats.filter { $0.account.id == a.id } }
     }
 
     var hasNotices: Bool {
-        error != nil || phase != nil || autoNote != nil || availableUpdate != nil || !cutOff.isEmpty || state.holdChats
+        error != nil || phase != nil || autoNote != nil || availableUpdate != nil || !cutOff.isEmpty || state.holdChats || (state.repair != nil && !isBusy)
     }
     var activeAccount: Account? { state.account(active) }
     /// The account Claude is signed in to, in the workspace it has open.
@@ -176,6 +158,9 @@ final class AppModel {
               UpdateChecker.isNewer(latest, than: AppInfo.version) else { return nil }
         return latest
     }
+
+    /// How long the last restart kept Claude closed, from its last process gone to its start.
+    private var closedFor: Duration?
 
     /// Why the last switch happened, when the switcher made it on its own, for 12 hours.
     var autoNote: String? {
@@ -292,6 +277,9 @@ final class AppModel {
     func start() {
         guard loop == nil, !isDemo else { return }
         notifier.start()
+        // The first switch finds the chat lists read already.
+        let (chats, lists) = (engine.chats, engine.desktop.sessionsRoot)
+        Task.detached(priority: .utility) { chats.warm(lists) }
         if !state.onboarded {
             if accounts.count >= 2 { finishOnboarding() } else { showWelcome?() }
         }
@@ -326,9 +314,10 @@ final class AppModel {
         if current != nil { noteSignIn() }
         // Thousands of transcripts: read off the main thread, or the window stutters.
         let root = desktop.sessionsRoot
-        lastChat = await Task.detached { ChatSync.lastChatActivity(root: root, projects: UsageIndex.defaultProjects) }.value
+        lastChat = await Task.detached { ChatSync.lastChatActivity(root: root, account: current, projects: UsageIndex.defaultProjects) }.value
 
         await noteActiveOrg()
+        readRepairedSooner()
 
         // One job per account, or per workspace for an account with several:
         // those read every workspace's limits through claude.ai.
@@ -436,6 +425,7 @@ final class AppModel {
             syncing.remove(a.id)
         }
         await noteStaleSignIns()
+        endRepairIfDue()
         save()
 
         if let added, addingSince != nil {
@@ -471,6 +461,7 @@ final class AppModel {
         if state.holdChats, addingSince != nil || phase != nil { return }
         guard var decision = Policy.autoTarget(state, active: activeSeatID, context: context) else {
             waitingSince = nil
+            if state.repair != nil { return }
             warnIfBillingWithoutRoom()
             noteNoRoom()
             if Policy.finishAdding(state, context: context) {
@@ -797,8 +788,13 @@ final class AppModel {
             if let stale = mine.filter({ StaleSignIn.applies($0, to: key) }).max(by: { $0.at < $1.at }) {
                 guard account.staleSignIn?.sessionKeyHash != key.hash else { continue }
                 state.update(account.id) { $0.staleSignIn = StaleSignIn(sessionKeyHash: key.hash, since: stale.at) }
+                // The person came here by hand and finds it broken: let them fix it.
+                if account.id == active, state.repair == nil, state.lastCause == .byHand,
+                   state.lastSwitch.map({ now.timeIntervalSince($0) < Policy.repairFor }) == true {
+                    beginRepair(account.id, broken: true)
+                }
                 record(String(localized: "Claude asks to sign in to \(account.displayName) again: claude.ai calls its sign-in too old, so chats can\u{2019}t start there. Automatic switching leaves it out until it is signed in anew."), isError: true)
-                notifier.signInAgain(account, active: account.id == active)
+                notifier.signInAgain(account, active: account.id == active, repairing: state.repair?.account == account.id)
             } else if first, account.staleSignIn?.sessionKeyHash == key.hash {
                 // Read again from everything Claude kept, nothing says this key is stale any more.
                 state.update(account.id) { $0.staleSignIn = nil }
@@ -806,6 +802,64 @@ final class AppModel {
                 state.update(account.id) { $0.staleSignIn = nil }
                 record(String(localized: "\(account.displayName) is signed in anew. It is back in rotation."))
             }
+        }
+    }
+
+    // MARK: - Repair
+
+    /// The account being fixed in Claude now.
+    var repairing: Account? { state.repair.flatMap { state.account($0.account) } }
+
+    /// Only while something switches on its own: there is nothing to hold off otherwise.
+    private func beginRepair(_ id: String, broken: Bool) {
+        guard state.autoSwitch || state.spendWeekly, let account = state.account(id) else { return }
+        state.repair = Repair(account: id, until: .now.addingTimeInterval(Policy.repairFor), broken: broken)
+        repairReadAt = nil
+        record(String(localized: "Fixing \(account.displayName): automatic switching stays here until it works, for 30 minutes at most."))
+    }
+
+    /// Ends the repair by hand; automatic switching decides again.
+    func endRepair() {
+        guard let account = repairing else { return state.repair = nil }
+        state.repair = nil
+        save()
+        record(String(localized: "Done fixing \(account.displayName). Automatic switching is back on."))
+        Task { await refresh() }
+    }
+
+    func extendRepair() {
+        guard let repair = state.repair else { return }
+        state.repair?.until = max(repair.until, .now).addingTimeInterval(Policy.repairFor)
+        save()
+    }
+
+    /// When the account being fixed was last read again on purpose.
+    private var repairReadAt: Date?
+
+    /// The account being fixed is read every minute, not every ten or thirty,
+    /// so the repair ends soon after it works.
+    private func readRepairedSooner() {
+        guard let repair = state.repair, repair.broken, repair.account == active,
+              repairReadAt.map({ now.timeIntervalSince($0) >= 60 }) ?? true else { return }
+        repairReadAt = now
+        profileRead[repair.account] = nil
+        backoff[repair.account] = nil
+        for org in state.account(repair.account)?.orgIDs ?? [] { backoff[Seat.key(repair.account, org)] = nil }
+    }
+
+    /// Ends the repair once the account works, the time is over, or Claude is
+    /// signed in to another account. On Claude's sign-in screen it goes on.
+    private func endRepairIfDue() {
+        guard let repair = state.repair else { return }
+        guard let account = repairing, active == nil || active == repair.account else { return state.repair = nil }
+        if repair.broken, active == repair.account, !account.needsRepair {
+            state.repair = nil
+            record(String(localized: "\(account.displayName) works again. Automatic switching is back on."))
+            // Chats that could not start here continue now.
+            continueRest(account: account.id, org: account.org)
+        } else if now >= repair.until {
+            state.repair = nil
+            record(String(localized: "30 minutes of fixing \(account.displayName) are over. Automatic switching is back on."))
         }
     }
 
@@ -912,7 +966,7 @@ final class AppModel {
         let name = target.displayName
         let done: (SwitchReport) -> Void = { [weak self] report in
             if finishing { self?.record(String(localized: "Done adding accounts on its own: the active account was nearly full.")) }
-            self?.record(Self.describe(switchTo: name, cause: cause, report: report))
+            self?.record(Self.describe(switchTo: name, cause: cause, report: report, closedFor: self?.closedFor))
             self?.cutOff = report.cutOff
             self?.continueRest(account: target.account.id, org: target.orgID)
         }
@@ -956,6 +1010,13 @@ final class AppModel {
             break
         }
         active = target.account.id
+        state.repair = nil
+        if cause == .byHand, let now = state.seat(target.id) {
+            // Gone to by hand though it can't work, or is so full that automatic
+            // switching would leave it: the person has something to do there.
+            let full = now.usage.map { $0.current(at: .now).peak >= state.threshold } ?? false
+            if now.account.needsRepair || full { beginRepair(now.account.id, broken: now.account.needsRepair) }
+        }
         save()
     }
 
@@ -1225,21 +1286,21 @@ final class AppModel {
     private func continueRest(account id: String, org: String) {
         resuming?.cancel()
         guard !state.holdChats else { return }
-        let desktop = engine.desktop
+        let (desktop, index) = (engine.desktop, engine.chats)
         resuming = Task { [weak self] in
             @Sendable func waiting(_ among: [String]? = nil) async -> [CutOffTurns.Chat] {
-                await Task.detached { CutOffTurns.waiting(desktop: desktop, account: id, org: org, among: among) }.value
+                await Task.detached { CutOffTurns.waiting(desktop: desktop, account: id, org: org, among: among, index: index) }.value
             }
             // Claude's own pass is over once no chat has started for 15 seconds, or after two minutes.
-            try? await Task.sleep(for: .seconds(20))
+            try? await Task.sleep(for: .seconds(12))
             var left = await waiting().map(\.id)
             var quiet = 0, waited = 0
             while quiet < 15, waited < 120 {
-                try? await Task.sleep(for: .seconds(3))
+                try? await Task.sleep(for: .seconds(2))
                 guard !Task.isCancelled, ClaudeProcess.isRunning else { return }
                 let now = await waiting(left).map(\.id)
-                quiet = now == left ? quiet + 3 : 0
-                waited += 3
+                quiet = now == left ? quiet + 2 : 0
+                waited += 2
                 left = now
             }
             var opened = 0, stuck = 0
@@ -1247,8 +1308,8 @@ final class AppModel {
                 guard let self, !Task.isCancelled, ClaudeProcess.isRunning, !self.isBusy else { return }
                 self.open(chat)
                 var started = false
-                for _ in 0..<15 where !started {
-                    try? await Task.sleep(for: .seconds(2))
+                for _ in 0..<60 where !started {
+                    try? await Task.sleep(for: .milliseconds(500))
                     started = await waiting([chat.id]).isEmpty
                 }
                 if started { opened += 1 } else { stuck += 1 }
@@ -1376,7 +1437,11 @@ final class AppModel {
         let holding = state.holdChats
         do {
             step = .quit
+            // Everything that can be read while Claude still runs is read now.
+            let (chats, lists) = (engine.chats, engine.desktop.sessionsRoot)
+            await Task.detached(priority: .userInitiated) { chats.warm(lists) }.value
             let live = try await ClaudeProcess.quit(desktop: engine.desktop)
+            let closed = ContinuousClock.now
             step = phase.steps.contains(.swap) ? .swap : .chats
             var engine = engine
             engine.liveConversations = live
@@ -1394,7 +1459,9 @@ final class AppModel {
             }
             step = .launch
             try await ClaudeProcess.launch(appURL)
+            closedFor = ContinuousClock.now - closed
             done(result)
+            Task.detached(priority: .utility) { chats.warm(lists) }
             if holding {
                 state.heldChats += held.filter { !state.heldChats.contains($0) }
                 cutOff = []
@@ -1531,14 +1598,15 @@ final class AppModel {
         add(Activity(date: .now, text: text, isError: true))
     }
 
-    private static func describe(switchTo name: String, cause: SwitchCause, report: SwitchReport) -> String {
+    private static func describe(switchTo name: String, cause: SwitchCause, report: SwitchReport, closedFor: Duration?) -> String {
         let base = switch cause {
         case .byHand: String(localized: "Switched to \(name).")
         case .nearlyFull: String(localized: "Switched to \(name) on its own: the active account was nearly full.")
         case .signInAgain: String(localized: "Switched to \(name) on its own: Claude asked to sign in to the active account again.")
         case .spendWeekly: String(localized: "Switched to \(name) on its own to use its week before it resets.")
         }
-        var text = base + " " + String(localized: "\(report.chats) chats and \(report.projects) projects brought along.")
+        var text = base + (closedFor.map { " " + String(localized: "Claude was closed for \($0.formatted(.units(allowed: [.minutes, .seconds], width: .narrow))).") } ?? "")
+            + " " + String(localized: "\(report.chats) chats and \(report.projects) projects brought along.")
         if report.settingsMirrored { text += " " + String(localized: "Claude Code settings copied over.") }
         if !report.cutOff.isEmpty { text += " " + String(localized: "\(report.cutOff.count) chats cut off mid-reply continue there.") }
         return text

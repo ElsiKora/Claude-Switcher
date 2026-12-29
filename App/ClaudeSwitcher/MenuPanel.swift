@@ -6,7 +6,9 @@ import SwitcherCore
 struct MenuPanel: View {
     @Environment(AppModel.self) private var model
 
-    @AppStorage(AccountFilter.storageKey) private var filter: AccountFilter = .all
+    @State private var listHeight: CGFloat = 0
+    /// The list scrolls beyond this, so the panel fits any screen.
+    private static let listLimit: CGFloat = 380
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -27,8 +29,6 @@ struct MenuPanel: View {
                     .padding(.bottom, 8)
             }
 
-            // Workspaces are switched in Claude itself; here each account shows the one it has open.
-            let others = model.accounts(filter).filter { $0.id != model.active }.compactMap { model.state.seat(of: $0) }
             if model.accounts.isEmpty {
                 Text("Sign in to Claude as usual. The account shows up here within a minute.")
                     .font(.system(size: 12))
@@ -36,24 +36,14 @@ struct MenuPanel: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
             } else if model.accounts.count > 1 {
-                SectionTitle("Switch To")
-                AccountFilterPicker()
-                    .padding(.horizontal, 14)
-                    .padding(.top, 6)
-                    .padding(.bottom, 10)
-                if others.isEmpty {
-                    Text("No account here. Choose another filter.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                }
-                VStack(spacing: 0) {
-                    ForEach(others) { seat in
-                        PanelAccountRow(seat: seat)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(AccountStatus.Group.allCases) { PanelGroup(group: $0) }
                     }
+                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { listHeight = $0 }
                 }
-                .padding(.horizontal, 5)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: min(listHeight, Self.listLimit))
             }
 
             Divider().padding(.horizontal, 14).padding(.vertical, 5)
@@ -85,6 +75,46 @@ struct MenuPanel: View {
     }
 }
 
+/// One group of accounts in the panel. Those that can't work stay folded
+/// under their count until opened.
+struct PanelGroup: View {
+    @Environment(AppModel.self) private var model
+    let group: AccountStatus.Group
+    @State private var isOpen = false
+
+    var body: some View {
+        // Workspaces are switched in Claude itself; here each account shows the one it has open.
+        let seats = model.accounts(in: group).compactMap { model.state.seat(of: $0) }
+        if !seats.isEmpty {
+            let folds = group != .inRotation
+            VStack(alignment: .leading, spacing: 0) {
+                Button { if folds { withAnimation(.snappy(duration: 0.2)) { isOpen.toggle() } } } label: {
+                    HStack(spacing: 5) {
+                        Text(folds ? group.title : "Switch To")
+                        Text(verbatim: "\(seats.count)").foregroundStyle(.tertiary).monospacedDigit()
+                        Spacer()
+                        if folds {
+                            Image(systemName: "chevron.right")
+                                .imageScale(.small)
+                                .rotationEffect(.degrees(isOpen ? 90 : 0))
+                        }
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 5)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                if !folds || isOpen {
+                    VStack(spacing: 0) { ForEach(seats) { PanelAccountRow(seat: $0) } }
+                        .padding(.horizontal, 5)
+                }
+            }
+        }
+    }
+}
+
 /// The signed-in account: its rings large, both limits with their resets.
 struct ActiveAccountCard: View {
     @Environment(AppModel.self) private var model
@@ -100,13 +130,9 @@ struct ActiveAccountCard: View {
                     if let org = model.activeSeat?.org {
                         WorkspaceBadge(org: org)
                     } else if !account.plan.isEmpty {
-                        Text(account.plan)
-                            .font(.system(size: 10, weight: .semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(.quaternary, in: .capsule)
+                        Chip(text: account.plan)
                     }
-                    WeeklyOnlyBadge(usage: usage)
+                    AccountMarks(usage: usage, resets: model.activeSeat?.usage?.resets, subscription: model.activeSeat?.subscription, now: model.now)
                 }
                 if usage?.weeklyOnly != true {
                     LimitLegend(title: "5-hour", percent: usage?.session, reset: usage?.sessionReset,
@@ -127,21 +153,6 @@ struct ActiveAccountCard: View {
         }
         .padding(12)
         .glassEffect(.regular, in: .rect(cornerRadius: 16, style: .continuous))
-    }
-}
-
-struct SectionTitle: View {
-    let title: LocalizedStringKey
-
-    init(_ title: LocalizedStringKey) { self.title = title }
-
-    var body: some View {
-        Text(title)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 14)
-            .padding(.top, 4)
-            .padding(.bottom, 3)
     }
 }
 
@@ -206,33 +217,13 @@ struct PanelAccountRow: View {
                         } else if !account.plan.isEmpty {
                             Text(account.plan).font(.system(size: 11)).foregroundStyle(.secondary)
                         }
-                        WeeklyOnlyBadge(usage: seat.usage)
-                        ResetsBadge(resets: seat.usage?.resets, now: model.now)
-                        SubscriptionBadge(subscription: seat.subscription, now: model.now)
-                        BannedBadge(account: seat.account)
-                        if seat.awaitsKYC {
-                            KYCBadge()
-                        }
-                        if seat.excluded {
-                            Image(systemName: "hand.raised.fill").font(.system(size: 9)).foregroundStyle(.secondary)
-                                .help("Left out of automatic switching")
-                        }
+                        AccountMarks(usage: seat.usage, resets: seat.usage?.resets, subscription: seat.subscription, now: model.now)
                     }
-                    Text(subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(account.problem == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
-                        .lineLimit(1)
+                    StatusLine(account: account)
                 }
                 Spacer(minLength: 6)
                 if isBest {
-                    Label("Most room", systemImage: "sparkles")
-                        .font(.system(size: 10, weight: .semibold))
-                        .labelStyle(.titleAndIcon)
-                        .foregroundStyle(.green)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(.green.opacity(0.14), in: .capsule)
-                        .symbolEffect(.pulse, options: .repeat(2), isActive: hovering)
+                    Chip(text: String(localized: "Most room"), symbol: "sparkles", tint: .green)
                 }
                 Image(systemName: "arrow.right.circle.fill")
                     .font(.system(size: 16))
@@ -245,7 +236,6 @@ struct PanelAccountRow: View {
             .background(hovering && canSwitch ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(.plain)
-        .opacity(seat.runsClaudeCode ? 1 : 0.55)
         .onHover { hovering = $0 }
         .help(seat.account.needsSignIn ? "Sign \(seat.displayName) in again in a Chrome window; Claude keeps running"
               : canSwitch ? "Switch Claude to \(seat.displayName)" : "")
@@ -254,19 +244,6 @@ struct PanelAccountRow: View {
             Divider()
             ChromeMenuItems(account: seat.account)
         }
-    }
-
-    private var subtitle: String {
-        if seat.account.isBanned { return usageSummary(seat.account, now: model.now) }
-        if seat.awaitsKYC { return String(localized: "Waiting for KYC on claude.ai") }
-        if !seat.runsClaudeCode { return String(localized: "Free plan · not in rotation") }
-        if model.signingIn[seat.account.id] != nil { return String(localized: "Signing in in Chrome…") }
-        if seat.account.staleSignIn != nil { return String(localized: "Claude asks to sign in again. Click to sign in") }
-        if seat.account.signedOut == true { return String(localized: "Signed out. Click to sign in again") }
-        if let problem = seat.problem { return problem }
-        if !model.hasSignIn(seat.account) { return String(localized: "Sign in again from its menu") }
-        if usage?.weeklyOnly == true { return String(localized: "Week \(percentText(usage?.weekly)) · no 5-hour limit") }
-        return String(localized: "5-hour \(percentText(usage?.session)) · Week \(percentText(usage?.weekly))")
     }
 }
 
@@ -395,6 +372,16 @@ struct PanelNotices: View {
                     Button("Allow…") { model.allowQuitPrompt() }
                 }
             }
+            if let account = model.repairing, let until = model.state.repair?.until, !model.isBusy {
+                NoticeRow(systemImage: "wrench.and.screwdriver.fill", tint: .orange,
+                          text: String(localized: "Fixing \(account.displayName). Automatic switching stays here until it works, or until \(until.formatted(date: .omitted, time: .shortened)).")) {
+                    HStack(spacing: 10) {
+                        Button("+30 min") { model.extendRepair() }
+                        Button("Done") { model.endRepair() }
+                            .fontWeight(.semibold)
+                    }
+                }
+            }
             if let error = model.error {
                 NoticeRow(systemImage: "exclamationmark.triangle.fill", tint: .orange, text: error) {
                     Button("Dismiss") { model.dismissError() }
@@ -440,15 +427,23 @@ struct NoticeRow<Action: View>: View {
     @ViewBuilder var action: Action
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: systemImage).foregroundStyle(tint)
-            Text(text).fixedSize(horizontal: false, vertical: true)
+        HStack(alignment: .top, spacing: 9) {
+            Image(systemName: systemImage)
+                .font(.system(size: 14))
+                .foregroundStyle(tint)
+                .frame(width: 18)
+            VStack(alignment: .leading, spacing: 7) {
+                Text(text).fixedSize(horizontal: false, vertical: true)
+                action
+                    .controlSize(.small)
+                    .menuStyle(.button)
+                    .fixedSize()
+            }
             Spacer(minLength: 0)
-            action.buttonStyle(.link)
         }
         .font(.system(size: 12))
-        .padding(8)
-        .background(tint.opacity(0.1), in: .rect(cornerRadius: 8))
+        .padding(10)
+        .background(tint.opacity(0.1), in: .rect(cornerRadius: 12, style: .continuous))
     }
 }
 
@@ -492,22 +487,8 @@ struct PhaseRow: View {
                 Button("Cancel") { model.cancelAdding() }.buttonStyle(.link).font(.system(size: 12))
             }
         }
-        .padding(8)
-        .background(Color.accentColor.opacity(0.1), in: .rect(cornerRadius: 8))
-    }
-}
-
-/// The same notices inside a form.
-struct Notices: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        if model.hasNotices {
-            Section {
-                PanelNotices()
-                    .padding(.horizontal, -14)
-            }
-        }
+        .padding(10)
+        .background(Color.accentColor.opacity(0.1), in: .rect(cornerRadius: 12, style: .continuous))
     }
 }
 
@@ -524,12 +505,6 @@ struct WorkspaceBadge: View {
     }
 
     var body: some View {
-        Label(org.label, systemImage: symbol)
-            .labelStyle(.titleAndIcon)
-            .font(.system(size: 10, weight: .semibold))
-            .lineLimit(1)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(.quaternary, in: .capsule)
+        Chip(text: org.label, symbol: symbol)
     }
 }

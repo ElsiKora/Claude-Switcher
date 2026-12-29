@@ -81,11 +81,13 @@ It runs in the menu bar, reads each account's 5-hour and weekly limits from Anth
 - ✨ **Shared chats and projects**: every account's Claude Code chat list holds the same chats. A chat you delete in one account goes from all of them at the next switch. Archiving, unarchiving or renaming a chat carries over at the next switch, also after switching accounts or workspaces in Claude itself.
 - ✨ **Work continues after a switch**: chats that were mid-turn, running a command, waiting on a background agent, or stopped by the usage limit are marked as interrupted. When every account is out, the journal and a notification say which account has room again first, and when. Claude continues the main chats, and they check on their side sessions.
 - ✨ **Live limits**: both limits of every account, as rings in the menu bar and the window, with their reset times and when they run out at the pace of the last checks.
-- ✨ **Weekly-only accounts**: an account claude.ai sets no 5-hour limit, only the weekly one, gets an indigo "Weekly" badge in the list of accounts and in the menu bar, and its pages show the week alone.
+- ✨ **Weekly-only accounts**: an account claude.ai sets no 5-hour limit, only the weekly one, gets an ∞ after its name in the list of accounts and in the menu bar, and its page shows the week alone.
 - ✨ **Sign in again without leaving your account**: when claude.ai ends a saved sign-in, *Sign In Again* on the account's page opens claude.ai's sign-in page in a Chrome window of that account's own. Claude keeps working in the account it has; the window closes by itself and the new sign-in is saved.
-- ✨ **Banned and suspended accounts**: mark an account banned from its menu or page, and Claude Switcher leaves it out of automatic switching and stops reading it. When claude.ai suspends an account, it is marked Suspended on its own, with claude.ai's words, and comes back once claude.ai lifts it.
+- ✨ **Banned and suspended accounts**: mark an account banned from its menu or its page's … menu, and Claude Switcher leaves it out of automatic switching and stops reading it. When claude.ai suspends an account, it is marked Suspended on its own, with claude.ai's words, and comes back once claude.ai lifts it.
 - ✨ **"Sign in again" seen**: when claude.ai calls an account's sign-in too old for Claude (Claude then shows "Sign in again" and its chats can't start), Claude Switcher reads it from Claude's own record and log, leaves the account out of rotation, and with automatic switching on moves off it at once. The mark goes once the account is signed in anew.
-- ✨ **Rotation filter**: the list of accounts and the menu bar show all accounts, only those automatic switching can move to, or only those it leaves out, with a count for each.
+- ✨ **Accounts in groups**: the window and the menu bar list the accounts in rotation, those that need attention (sign in again, verify identity, suspended) and those left out (banned, free, excluded), with a count each; groups fold, and the window has a search field. Each account shows one status, and its page says what is wrong and has the button that fixes it.
+- ✨ **Fixing an account**: switch by hand to an account that can't work (or is full) and automatic switching stays there while you deal with it, until it works, you press Done, or 30 minutes pass.
+- ✨ **Quick switches with many accounts**: Claude Switcher keeps an index of the chat lists and reads only what changed, before it closes Claude, so Claude is closed for seconds.
 - ✨ **Sync Now**: reads one account's name, email, plan, workspaces and limits from claude.ai at once, for example after renaming it there.
 - ✨ **Limit resets**: when claude.ai gives an account limit resets, a badge shows how many are left, and the account's page shows what each one refills (the 5-hour limit, the week, or what Fable used) and the date to use it by. You use a reset in Claude itself, once the account reaches its limit; Claude Switcher never uses one, and automatic switching does not count on them. When no account has room, the notice names the accounts that still have resets.
 - ✨ **Subscription dates**: each account's page shows until when each of its plans is paid and whether it renews, as claude.ai's Billing settings say: its own plan, and a Team or Enterprise workspace's once one of your accounts is that team's admin (claude.ai shows a team's billing to its admins only; one admin's read shows on every member's seat). With less than a week left, a badge next to the limit resets, in the list of accounts and in the menu bar, says how long: orange for a plan that renews, red for one that ends.
@@ -233,7 +235,7 @@ swift test                     # SwitcherCore tests
 xcodegen generate              # then open ClaudeSwitcher.xcodeproj
 ```
 
-Run the app with `--demo` to see the interface with made-up accounts, without touching Claude:
+Run the app with `--demo` to see the interface with made-up accounts, without touching Claude (`--demo --panel` shows the menu bar panel alone):
 
 ```bash
 "build/Claude Switcher.app/Contents/MacOS/ClaudeSwitcher" --demo --select=analytics

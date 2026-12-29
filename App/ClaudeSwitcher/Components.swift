@@ -70,7 +70,7 @@ struct UsageBar: View {
                     .fill(colors.map { AnyShapeStyle(LinearGradient(colors: $0, startPoint: .leading, endPoint: .trailing)) }
                         ?? AnyShapeStyle(usageColor(percent ?? 0, threshold: threshold).gradient))
                     .frame(width: max(height, geo.size.width * min(max((percent ?? 0) / 100, 0), 1)))
-                    .opacity(percent == nil ? 0 : 1)
+                    .opacity((percent ?? 0) > 0 ? 1 : 0)
             }
         }
         .frame(height: height)
@@ -100,161 +100,6 @@ func usageSummary(_ account: Account, now: Date) -> String {
     guard let u = account.usage?.current(at: now) else { return String(localized: "Checking usage…") }
     if u.weeklyOnly == true { return String(localized: "Weekly \(percentText(u.weekly)) · no 5-hour limit") }
     return String(localized: "5-hour \(percentText(u.session)) · Weekly \(percentText(u.weekly))")
-}
-
-/// "Weekly": claude.ai sets this account no 5-hour limit, only the weekly one.
-struct WeeklyOnlyBadge: View {
-    let usage: Usage?
-    var size: CGFloat = 10
-
-    var body: some View {
-        if usage?.weeklyOnly == true {
-            Label { Text("Weekly") } icon: { Image(systemName: "infinity") }
-                .labelStyle(.titleAndIcon)
-                .font(.system(size: size, weight: .semibold))
-                .foregroundStyle(.indigo)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(
-                    LinearGradient(colors: [.indigo.opacity(0.18), .purple.opacity(0.18)], startPoint: .leading, endPoint: .trailing),
-                    in: .capsule)
-                .help("No 5-hour limit: claude.ai counts only the weekly limit on this account, so it can work without a break until the week runs out.")
-        }
-    }
-}
-
-/// "↺ 2": the limit resets an account has left. Nothing when it has none.
-struct ResetsBadge: View {
-    let resets: LimitResets?
-    let now: Date
-    var size: CGFloat = 10
-
-    var body: some View {
-        if let resets, let first = resets.active(at: now).first {
-            let left = resets.left(at: now)
-            Label { Text(verbatim: "\(left)") } icon: { Image(systemName: "arrow.counterclockwise") }
-                .labelStyle(.titleAndIcon)
-                .font(.system(size: size, weight: .semibold))
-                .foregroundStyle(.mint)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(.mint.opacity(0.15), in: .capsule)
-                .help(left == 1
-                      ? String(localized: "1 limit reset left, to use by \(useByText(first.endsAt, now: now)). Claude offers it in its limit message when this account reaches a limit.")
-                      : String(localized: "\(left) limit resets left, the first to use by \(useByText(first.endsAt, now: now)). Claude offers them in its limit message when this account reaches a limit."))
-        }
-    }
-}
-
-/// A calendar and "3d": how long is left of an account's paid plan, once that
-/// is less than `Policy.subscriptionSoon`. Orange for a plan that renews then,
-/// red for one that ends.
-struct SubscriptionBadge: View {
-    let subscription: Subscription?
-    let now: Date
-    var size: CGFloat = 10
-
-    var body: some View {
-        if let subscription, subscription.endsSoon(at: now), let end = subscription.paidThrough {
-            let tint: Color = subscription.renews ? .orange : .red
-            Label { Text(timeLeft(until: end, now: now)) } icon: { Image(systemName: "calendar") }
-                .labelStyle(.titleAndIcon)
-                .font(.system(size: size, weight: .semibold))
-                .foregroundStyle(tint)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(tint.opacity(0.15), in: .capsule)
-                .help(subscriptionText(subscription, now: now))
-        }
-    }
-}
-
-/// "KYC": claude.ai asks the account to verify its identity.
-struct KYCBadge: View {
-    var size: CGFloat = 10
-
-    var body: some View {
-        Text(verbatim: "KYC")
-            .font(.system(size: size, weight: .bold))
-            .foregroundStyle(.red)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .background(.red.opacity(0.15), in: .capsule)
-            .help("claude.ai asks this account to verify its identity and keeps it turned off until then. Automatic switching leaves it out.")
-    }
-}
-
-/// Which accounts the lists show; kept between launches.
-enum AccountFilter: String, CaseIterable, Identifiable {
-    case all, inRotation, outOfRotation
-
-    static let storageKey = "accountFilter"
-    var id: String { rawValue }
-
-    /// The segment's word.
-    var short: String {
-        switch self {
-        case .all: String(localized: "All")
-        case .inRotation: String(localized: "In Rotation")
-        case .outOfRotation: String(localized: "Left Out")
-        }
-    }
-
-    var title: LocalizedStringKey {
-        switch self {
-        case .all: "All"
-        case .inRotation: "In Rotation"
-        case .outOfRotation: "Not in Rotation"
-        }
-    }
-}
-
-/// The filter of the account lists: a small segmented control, each segment
-/// with how many accounts it shows.
-struct AccountFilterPicker: View {
-    @Environment(AppModel.self) private var model
-    @AppStorage(AccountFilter.storageKey) private var filter: AccountFilter = .all
-
-    var body: some View {
-        Picker("Show", selection: $filter) {
-            ForEach(AccountFilter.allCases) { f in
-                Text(verbatim: "\(f.short) \(count(f))").tag(f)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .controlSize(.small)
-        .help("All accounts, those automatic switching can move to, or those it leaves out.")
-    }
-
-    private func count(_ f: AccountFilter) -> Int {
-        switch f {
-        case .all: model.accounts.count
-        case .inRotation: model.accounts.filter(model.inRotation).count
-        case .outOfRotation: model.accounts.filter { !model.inRotation($0) }.count
-        }
-    }
-}
-
-/// "Banned" for an account marked so by hand, "Suspended" for one claude.ai suspended.
-struct BannedBadge: View {
-    let account: Account
-    var size: CGFloat = 10
-
-    var body: some View {
-        if account.isBanned {
-            let byHand = account.markedBanned == true
-            Label { Text(byHand ? "Banned" : "Suspended") } icon: { Image(systemName: "nosign") }
-                .labelStyle(.titleAndIcon)
-                .font(.system(size: size, weight: .bold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(Color.red.gradient, in: .capsule)
-                .help(byHand ? String(localized: "Marked banned by hand. Automatic switching leaves it out and its usage isn\u{2019}t read.")
-                      : String(localized: "claude.ai suspended this account: \(account.suspended?.reason ?? ""). Automatic switching leaves it out; Claude Switcher checks claude.ai every half hour."))
-        }
-    }
 }
 
 /// "3d" for days left, "18h" in the last day.
@@ -309,6 +154,8 @@ struct AccountUpkeepItems: View {
         if account.id != model.active {
             if model.signingIn[account.id] == nil {
                 Button("Sign In Again…", systemImage: "person.badge.key") { model.signIn(account) }
+                Button("Open in Claude to Fix", systemImage: "wrench.and.screwdriver") { Task { await model.switchTo(account) } }
+                    .disabled(model.isBusy || !model.hasSignIn(account))
             } else {
                 Button("Cancel Sign-In", systemImage: "xmark") { model.cancelSignIn(account) }
             }

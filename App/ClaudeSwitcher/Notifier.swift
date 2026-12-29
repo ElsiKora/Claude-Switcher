@@ -66,13 +66,15 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// Claude asks to sign in to an account again.
-    func signInAgain(_ account: Account, active: Bool) {
+    func signInAgain(_ account: Account, active: Bool, repairing: Bool) {
         guard AppModel.shared.state.notify else { return }
         post("stale-\(account.id)", title: String(localized: "Sign in to \(account.displayName) again"),
-             body: active
+             body: repairing
+                ? String(localized: "claude.ai calls its sign-in too old. Sign in in Claude now: automatic switching waits here for 30 minutes.")
+                : active
                 ? String(localized: "claude.ai calls its sign-in too old, so Claude\u{2019}s chats can\u{2019}t start. Claude Switcher moves to another account if automatic switching is on.")
                 : String(localized: "claude.ai calls its sign-in too old. Claude Switcher won\u{2019}t switch to it until it is signed in anew."),
-             switchTo: active ? AppModel.shared.suggestion : nil)
+             switchTo: active && !repairing ? AppModel.shared.suggestion : nil)
     }
 
     /// claude.ai suspended an account.

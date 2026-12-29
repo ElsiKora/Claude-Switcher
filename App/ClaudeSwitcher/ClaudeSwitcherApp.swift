@@ -64,13 +64,13 @@ struct ClaudeSwitcherApp: App {
         .windowResizability(.contentSize)
         .defaultLaunchBehavior(CommandLine.arguments.contains("--welcome") ? .presented : .suppressed)
 
-        // `--demo` shows the menu bar panel in a window, for screenshots.
+        // `--demo --panel` shows the menu bar panel in a window, for screenshots.
         Window("Panel preview", id: "panel") {
             MenuPanel()
                 .environment(model)
         }
         .windowResizability(.contentSize)
-        .defaultLaunchBehavior(Self.isDemo ? .presented : .suppressed)
+        .defaultLaunchBehavior(.suppressed)
 
         .commands {
             CommandGroup(after: .appInfo) {
@@ -149,6 +149,8 @@ struct StatusLabel: View {
                     NSApp.activate()
                 }
                 model.start()
+                // `--demo --panel` shows only the menu bar panel, for screenshots.
+                if ClaudeSwitcherApp.isDemo, CommandLine.arguments.contains("--panel") { return openWindow(id: "panel") }
                 // A Dock app shows its window when it starts, restored or not.
                 if !NSApp.windows.contains(where: { $0.isVisible && $0.identifier?.rawValue.hasPrefix(MainWindow.id) == true }) {
                     openWindow(id: MainWindow.id)
