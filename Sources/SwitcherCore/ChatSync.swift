@@ -18,45 +18,45 @@ public enum ChatSync {
     /// brought up to date. Claude must be closed. Returns how many entries
     /// it wrote.
     @discardableResult
-    public static func sessions(root: URL, account: String, org: String, seenURL: URL, deletedRoot: URL) throws -> Int {
+    public static func sessions(root: URL, account: String, org: String, seenURL: URL, deletedRoot: URL,
+                                index: ChatIndex = ChatIndex()) throws -> Int {
         let targetList = "\(account)/\(org)"
         let target = root.appending(path: account).appending(path: org, directoryHint: .isDirectory)
         let seen = Seen(contentsOf: seenURL)
         var now = Seen()
-        // When each deleted chat was last deleted, and where copies of chats are.
+        let lists = index.scan(root)
+        // When each deleted chat was last deleted, and where copies of it are.
         var deleted: [String: Date] = [:]
+        for list in lists {
+            for id in list.deleted {
+                let date = deletionDate(list.dir.appending(path: "deleted_\(id)"))
+                deleted[id] = max(deleted[id] ?? .distantPast, date)
+            }
+        }
         var copies: [String: [(url: URL, list: String, activity: Int64)]] = [:]
         // The target's own copies, and the latest copy of each chat in the
         // other accounts, by chat id.
         var mine: [String: Entry] = [:]
-        var latest: [String: (url: URL, entry: Entry)] = [:]
+        var latest: [String: Entry] = [:]
         var order: [String] = []
-        for accountDir in Files.subdirectories(of: root) {
-            for dir in Files.subdirectories(of: accountDir) {
-                let list = "\(accountDir.lastPathComponent)/\(dir.lastPathComponent)"
-                for name in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] {
-                    if name.hasPrefix("deleted_") {
-                        let id = String(name.dropFirst("deleted_".count))
-                        let date = deletionDate(dir.appending(path: name))
-                        deleted[id] = max(deleted[id] ?? .distantPast, date)
-                        continue
-                    }
-                    guard name.hasPrefix("local_"), name.hasSuffix(".json") else { continue }
-                    let url = dir.appending(path: name)
-                    let id = String(name.dropFirst("local_".count).dropLast(".json".count))
-                    guard let entry = Entry(url, seen: seen.lists[list]?[id]) else { continue }
-                    now.note(entry, id, in: list)
-                    copies[id, default: []].append((url, list, entry.lastActivity))
-                    if list == targetList {
-                        mine[id] = entry
-                    } else if let current = latest[id] {
-                        if entry.supersedes(current.entry) { latest[id] = (url, entry) }
-                    } else {
-                        latest[id] = (url, entry)
-                        order.append(id)
-                    }
+        for list in lists {
+            let before = seen.lists[list.name] ?? [:]
+            var notes: [String: Seen.Chat] = [:]
+            notes.reserveCapacity(list.chats.count)
+            for (id, facts) in list.chats {
+                let entry = Entry(id: id, dir: list.dir, facts: facts, seen: before[id])
+                notes[id] = Seen.Chat(state: facts.state, changedAt: entry.changedAt)
+                if deleted[id] != nil { copies[id, default: []].append((entry.url, list.name, facts.lastActivity)) }
+                if list.name == targetList {
+                    mine[id] = entry
+                } else if let current = latest[id] {
+                    if entry.supersedes(current) { latest[id] = entry }
+                } else {
+                    latest[id] = entry
+                    order.append(id)
                 }
             }
+            if !notes.isEmpty { now.lists[list.name] = notes }
         }
         for (id, date) in deleted {
             // Someone worked in the chat after it was deleted elsewhere: that copy stays.
@@ -71,15 +71,16 @@ public enum ChatSync {
         var archived = ArchivedIndex(target.appending(path: ArchivedIndex.fileName))
         var written = 0
         for id in order where deleted[id] == nil {
-            guard let pick = latest[id] else { continue }
-            let (src, source) = (pick.url, pick.entry)
+            guard let source = latest[id] else { continue }
+            let src = source.url
             let dst = target.appending(path: src.lastPathComponent)
             if let existing = mine[id] {
                 guard source.supersedes(existing) else { continue }
             } else if FileManager.default.fileExists(atPath: dst.path) {
                 continue // A file Claude cannot read either is left to Claude.
             }
-            var copy = source.object
+            guard let object = try? JSONObjectText(contentsOf: src) else { continue }
+            var copy = object
             // Connector ids belong to the account that made them; Claude fills
             // in the target account's own connectors when the chat starts.
             if copy.contains("remoteMcpServersConfig") { try copy.set("remoteMcpServersConfig", raw: Data("[]".utf8)) }
@@ -93,7 +94,7 @@ public enum ChatSync {
                 // Claude continues a turn the quit cut off in the account it
                 // starts with. Only one copy may carry that, or switching back
                 // would send a second "continue" into the same conversation.
-                var cleared = source.object
+                var cleared = object
                 for key in resumeKeys { try cleared.remove(key) }
                 try Files.writeAtomically(cleared.data, to: src, modified: source.modified)
             }
@@ -126,20 +127,15 @@ public enum ChatSync {
     /// Takes the "continue" marks off every chat entry of every account, so
     /// Claude starts without continuing them, and returns the chats that had
     /// one (ids without `local_`), for continuing them later.
-    public static func holdResumes(root: URL) throws -> [String] {
+    public static func holdResumes(root: URL, index: ChatIndex = ChatIndex()) throws -> [String] {
         var held: [String] = []
-        for accountDir in Files.subdirectories(of: root) {
-            for dir in Files.subdirectories(of: accountDir) {
-                for name in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
-                where name.hasPrefix("local_") && name.hasSuffix(".json") {
-                    let url = dir.appending(path: name)
-                    guard let entry = Entry(url), entry.isInterrupted else { continue }
-                    var cleared = entry.object
-                    for key in resumeKeys { try cleared.remove(key) }
-                    try Files.writeAtomically(cleared.data, to: url, modified: entry.modified)
-                    let id = String(name.dropFirst("local_".count).dropLast(".json".count))
-                    if !held.contains(id) { held.append(id) }
-                }
+        for list in index.scan(root) {
+            for (id, facts) in list.chats where facts.interrupted {
+                let url = list.dir.appending(path: "local_\(id).json")
+                guard var cleared = try? JSONObjectText(contentsOf: url) else { continue }
+                for key in resumeKeys { try cleared.remove(key) }
+                try Files.writeAtomically(cleared.data, to: url, modified: facts.modifiedDate)
+                if !held.contains(id) { held.append(id) }
             }
         }
         return held
@@ -188,29 +184,33 @@ public enum ChatSync {
     /// What Claude writes into a chat entry when a quit cuts off its turn.
     static let resumeKeys = ["interruptedByQuitAt", "interruptedAwaitingPerson", "interruptedUnseenResume"]
 
+    /// What a person changes in a chat without a new turn, which only a
+    /// date can order: whether it is archived, and its title.
+    static func state(archived: Bool, title: String?) -> String {
+        let text = (archived ? "archived" : "open") + "\n" + (title ?? "")
+        return SHA256.hash(data: Data(text.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// One copy of a chat, by its facts; its file is read only to be copied.
     struct Entry {
-        var object: JSONObjectText
-        var lastActivity: Int64
-        var isInterrupted: Bool
-        var isArchived: Bool
-        var title: String?
-        /// The file date.
-        var modified: Date?
+        var id: String
+        var dir: URL
+        var facts: ChatIndex.Facts
         /// When the chat last changed in this copy, as far as a sync can tell.
-        var changedAt: Date?
+        var changedAt: Date
+
+        var url: URL { dir.appending(path: "local_\(id).json") }
+        var lastActivity: Int64 { facts.lastActivity }
+        var isInterrupted: Bool { facts.interrupted }
+        var isArchived: Bool { facts.archived }
+        /// The file date.
+        var modified: Date { facts.modifiedDate }
 
         /// `seen` is the copy as its list held it at the last sync.
-        init?(_ url: URL, seen: Seen.Chat? = nil) {
-            guard let data = try? Data(contentsOf: url), let object = try? JSONObjectText(data: data) else { return nil }
-            self.object = object
-            modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-            lastActivity = object.raw("lastActivityAt").flatMap { Int64(String(decoding: $0, as: UTF8.self)) } ?? 0
-            let at = object.raw("interruptedByQuitAt").map { String(decoding: $0, as: UTF8.self) }
-            isInterrupted = at != nil && at != "null"
-            let archived = object.raw("isArchived").map { String(decoding: $0, as: UTF8.self) } == "true"
-            let title = object.string("title")
-            isArchived = archived
-            self.title = title
+        init(id: String, dir: URL, facts: ChatIndex.Facts, seen: Seen.Chat?) {
+            self.id = id
+            self.dir = dir
+            self.facts = facts
             // Claude rewrites an entry for far more than a change the person
             // made: opening the chat, its connectors, messages between
             // sessions. Each moves the file date. A copy whose archive state
@@ -218,20 +218,7 @@ public enum ChatSync {
             // had then, so a stale copy Claude only rewrote does not pass for
             // the latest. Such copies are in an account switched to in Claude
             // itself: no sync brought its list up to date first.
-            if let seen, seen.state == Self.state(archived: archived, title: title) {
-                changedAt = seen.changedAt
-            } else {
-                changedAt = modified
-            }
-        }
-
-        /// What a person changes in a chat without a new turn, which only a
-        /// date can order: whether it is archived, and its title.
-        var state: String { Self.state(archived: isArchived, title: title) }
-
-        static func state(archived: Bool, title: String?) -> String {
-            let text = (archived ? "archived" : "open") + "\n" + (title ?? "")
-            return SHA256.hash(data: Data(text.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+            if let seen, seen.state == facts.state { changedAt = seen.changedAt } else { changedAt = facts.modifiedDate }
         }
 
         /// Whether this copy of a chat is later than `other`. More recent
@@ -244,8 +231,7 @@ public enum ChatSync {
         func supersedes(_ other: Entry) -> Bool {
             if lastActivity != other.lastActivity { return lastActivity > other.lastActivity }
             if isInterrupted != other.isInterrupted { return isInterrupted }
-            guard let mine = changedAt, let theirs = other.changedAt else { return false }
-            return mine.timeIntervalSince(theirs) > Self.sameChange
+            return changedAt.timeIntervalSince(other.changedAt) > Self.sameChange
         }
 
         /// Dates this close are the same change: a copy carries its source's
@@ -274,8 +260,7 @@ public enum ChatSync {
         }
 
         mutating func note(_ entry: Entry, _ id: String, in list: String) {
-            guard let changedAt = entry.changedAt else { return }
-            lists[list, default: [:]][id] = Chat(state: entry.state, changedAt: changedAt)
+            lists[list, default: [:]][id] = Chat(state: entry.facts.state, changedAt: entry.changedAt)
         }
 
         func save(to url: URL) throws {
@@ -356,8 +341,9 @@ public enum ChatSync {
     /// lists in `root` or to a Claude Code transcript in `projects`. Claude
     /// leaves a chat's list entry alone during a long reply, but Claude Code
     /// appends every record of it (subagents included) to the transcript.
-    public static func lastChatActivity(root: URL, projects: URL) -> Date? {
-        [lastChatWrite(root: root), lastTranscriptWrite(projects: projects)].compactMap(\.self).max()
+    /// With `account`, only its lists count: Claude writes no other's.
+    public static func lastChatActivity(root: URL, account: String? = nil, projects: URL) -> Date? {
+        [lastChatWrite(root: root, account: account), lastTranscriptWrite(projects: projects)].compactMap(\.self).max()
     }
 
     /// When a transcript under `projects` was last written.
@@ -376,9 +362,9 @@ public enum ChatSync {
     }
 
     /// When any chat entry was last written.
-    public static func lastChatWrite(root: URL) -> Date? {
+    public static func lastChatWrite(root: URL, account: String? = nil) -> Date? {
         var last: Date?
-        for accountDir in Files.subdirectories(of: root) {
+        for accountDir in Files.subdirectories(of: root) where account == nil || accountDir.lastPathComponent == account {
             for dir in Files.subdirectories(of: accountDir) {
                 let items = (try? FileManager.default.contentsOfDirectory(
                     at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []

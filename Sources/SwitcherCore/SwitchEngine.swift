@@ -16,6 +16,7 @@ public struct Store: Sendable {
     public var chatsSeenURL: URL { root.appending(path: "chats-seen.json") }
     /// Entries of chats deleted in one account, taken out of the others' lists.
     public var deletedChatsRoot: URL { root.appending(path: "deleted-chats", directoryHint: .isDirectory) }
+    public var chatIndexURL: URL { root.appending(path: "chats-index.tsv") }
     public var scheduledSeenURL: URL { root.appending(path: "scheduled-tasks-seen.json") }
     public var safetyBackupRoot: URL { root.appending(path: "safety-backup", directoryHint: .isDirectory) }
 
@@ -86,12 +87,15 @@ public struct SwitchReport: Sendable, Equatable {
 public struct SwitchEngine: Sendable {
     public let desktop: ClaudeDesktop
     public let store: Store
+    /// What every chat list holds, kept so a switch reads only what changed.
+    public let chats: ChatIndex
     /// Conversations that had a running Claude Code process when Claude quit.
     public var liveConversations = LiveConversations()
 
     public init(desktop: ClaudeDesktop = .standard, store: Store = .standard) {
         self.desktop = desktop
         self.store = store
+        chats = ChatIndex(file: store.chatIndexURL)
     }
 
     /// Signs Claude in as `target`, keeping the current sign-in. With
@@ -162,13 +166,13 @@ public struct SwitchEngine: Sendable {
     /// Chats of the account being left that the quit cut off mid-turn.
     private func markCutOffTurns(_ active: String?, _ accounts: [Account]) throws -> [CutOffTurns.Chat] {
         guard let account = accounts.first(where: { $0.id == active }) else { return [] }
-        return try CutOffTurns.mark(desktop: desktop, account: account.id, org: account.org, live: liveConversations)
+        return try CutOffTurns.mark(desktop: desktop, account: account.id, org: account.org, live: liveConversations, index: chats)
     }
 
     /// Keeps the chats a restart would continue waiting instead (see
     /// `ChatSync.holdResumes`). Runs right after a change, Claude closed.
     public func holdChats() throws -> [String] {
-        try ChatSync.holdResumes(root: desktop.sessionsRoot)
+        try ChatSync.holdResumes(root: desktop.sessionsRoot, index: chats)
     }
 
     /// Continues the held chats `ids`, and whatever this quit cut off, in the
@@ -206,7 +210,7 @@ public struct SwitchEngine: Sendable {
         }
         report.chats = try ChatSync.sessions(
             root: desktop.sessionsRoot, account: account.id, org: account.org, seenURL: store.chatsSeenURL,
-            deletedRoot: store.deletedChatsRoot)
+            deletedRoot: store.deletedChatsRoot, index: chats)
         // A failure here only costs the grouping into projects.
         do {
             report.projects = try ChatSync.spaces(

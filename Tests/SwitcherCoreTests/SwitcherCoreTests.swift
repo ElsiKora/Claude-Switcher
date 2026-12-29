@@ -803,6 +803,71 @@ private func write(_ text: String, _ url: URL) throws {
         st.accounts = [stale, account("b", 40), other]
         let pick = Policy.autoTarget(st, active: "a/o-a", context: .init(claudeRunning: true, now: now))
         #expect(pick?.0.id == "b/o-b" && pick?.1 == .signInAgain && pick?.2 == .now)
+        // While it is being fixed it stays, and moves again once the time is over.
+        st.repair = Repair(account: "a", until: now.addingTimeInterval(60), broken: true)
+        #expect(Policy.autoTarget(st, active: "a/o-a", context: .init(claudeRunning: true, now: now)) == nil)
+        let later = Policy.autoTarget(st, active: "a/o-a", context: .init(claudeRunning: true, now: now.addingTimeInterval(61)))
+        #expect(later?.0.id == "b/o-b")
+    }
+}
+
+@Suite struct ChatIndexTests {
+    /// The index reads a file again when it changed, also when the change kept
+    /// the file date and the size, and keeps its facts between runs.
+    @Test func aChangedEntryIsReadAgain() throws {
+        let root = try tempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let lists = root.appending(path: "lists")
+        let file = lists.appending(path: "a/o/local_1.json")
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        try Files.writeAtomically(Data(#"{"lastActivityAt": 5, "title": "x\"y", "cliSessionId": "c", "spawnedFrom": {"sessionId": "local_0"}}"#.utf8), to: file, modified: date)
+        try write("no entry", lists.appending(path: "a/o/local_2.json"))
+        try write("7", lists.appending(path: "a/o/deleted_3"))
+        let kept = root.appending(path: "index.tsv")
+        let index = ChatIndex(file: kept)
+        index.warm(lists)
+        let first = try #require(index.scan(lists).first)
+        #expect(first.name == "a/o" && first.deleted == ["3"] && Set(first.chats.keys) == ["1"])
+        let facts = try #require(first.chats["1"])
+        #expect(facts.lastActivity == 5 && !facts.archived && !facts.interrupted && facts.cli == "c" && facts.parent == "local_0")
+        #expect(facts.modifiedDate == date && facts.state == ChatSync.state(archived: false, title: #"x"y"#))
+        // Another run knows it from disk.
+        #expect(ChatIndex(file: kept).scan(lists).first?.chats == first.chats)
+        // Same date, same size, other activity.
+        try Files.writeAtomically(Data(#"{"lastActivityAt": 6, "title": "x\"y", "cliSessionId": "c", "spawnedFrom": {"sessionId": "local_0"}}"#.utf8), to: file, modified: date)
+        #expect(ChatIndex(file: kept).scan(lists).first?.chats["1"]?.lastActivity == 6)
+        #expect(index.list(lists, account: "a", org: "o").chats["1"]?.lastActivity == 6)
+        try FileManager.default.removeItem(at: file)
+        #expect(index.scan(lists).first?.chats.isEmpty == true)
+    }
+}
+
+/// Times a switch's chat work on a copy of real chat lists:
+/// SWITCHER_BENCH=<folder with claude-code-sessions and chats-seen.json>.
+@Suite struct ChatSyncBenchmark {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SWITCHER_BENCH"] != nil))
+    func aSwitchReadsOnlyWhatChanged() throws {
+        let env = ProcessInfo.processInfo.environment
+        let base = URL(filePath: env["SWITCHER_BENCH"]!, directoryHint: .isDirectory)
+        let root = base.appending(path: "claude-code-sessions", directoryHint: .isDirectory)
+        let clock = ContinuousClock()
+        let index = ChatIndex(file: base.appending(path: "index.tsv"))
+        print("BENCH first warm", clock.measure { index.warm(root) })
+        print("BENCH warm again", clock.measure { index.warm(root) })
+        print("BENCH from disk", clock.measure { ChatIndex(file: base.appending(path: "index.tsv")).warm(root) })
+        let desktop = ClaudeDesktop(root: base)
+        for target in env["SWITCHER_BENCH_TARGETS"]!.split(separator: ",") {
+            let to = target.split(separator: "/").map(String.init)
+            print("BENCH cut off", try clock.measure {
+                _ = try CutOffTurns.mark(desktop: desktop, account: to[0], org: to[1], live: LiveConversations(), index: index)
+            })
+            var written = 0
+            let took = try clock.measure {
+                written = try ChatSync.sessions(root: root, account: to[0], org: to[1], seenURL: base.appending(path: "chats-seen.json"),
+                                                deletedRoot: base.appending(path: "deleted"), index: index)
+            }
+            print("BENCH sync", to[0].prefix(8), written, "chats", took)
+        }
     }
 }
 

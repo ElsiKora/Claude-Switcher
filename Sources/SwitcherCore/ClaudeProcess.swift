@@ -63,7 +63,7 @@ public enum ClaudeProcess {
             if running.allSatisfy(\.isTerminated) || running.isEmpty {
                 // The helpers hold the cookie store until they are gone too.
                 while helpersRunning(), clock.now < deadline + .seconds(10) {
-                    try? await Task.sleep(for: .milliseconds(250))
+                    try? await Task.sleep(for: .milliseconds(100))
                 }
                 return true
             }
@@ -71,7 +71,7 @@ public enum ClaudeProcess {
                 answered = pids.contains { QuitPrompt.answer(pid: $0, title: title) }
                 nextLook = clock.now + .seconds(1)
             }
-            try? await Task.sleep(for: .milliseconds(250))
+            try? await Task.sleep(for: .milliseconds(100))
         }
         return false
     }

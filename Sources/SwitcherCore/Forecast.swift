@@ -91,8 +91,9 @@ public struct Forecast: Sendable, Equatable {
 public enum SwitchCost {
     public static func estimate(conversations: Set<String>, projects: URL) -> Double {
         var total = 0.0
+        let folders = Files.subdirectories(of: projects)
         for id in conversations {
-            guard let transcript = CutOffTurns.transcript(id, in: projects),
+            guard let transcript = CutOffTurns.transcript(id, in: folders),
                   let (model, context) = lastContext(transcript),
                   let cost = Pricing.cost(model: model, input: 0, output: 0, cacheRead: 0, cacheWrite5m: context, cacheWrite1h: 0)
             else { continue }

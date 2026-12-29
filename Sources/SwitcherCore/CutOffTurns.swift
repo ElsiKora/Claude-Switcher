@@ -34,15 +34,17 @@ public enum CutOffTurns {
 
     struct Entry {
         var url: URL
-        var object: JSONObjectText
         var id: String
         var parent: String?
         var cli: String?
         var lastActivity: Int64
         var archived: Bool
+
         /// Timers (/loop and other crons) and background tasks the chat had
         /// armed when Claude quit, as Claude records them on its way out.
-        var armedAtQuit: (at: Date, count: Int)?
+        var armedAtQuit: (at: Date, count: Int)? {
+            (try? JSONObjectText(contentsOf: url))?.raw("armedWorkAtQuit").flatMap(armedWork)
+        }
     }
 
     /// Marks the main chats of `account/org` that a quit cut off or whose side
@@ -51,22 +53,15 @@ public enum CutOffTurns {
     @discardableResult
     public static func mark(desktop: ClaudeDesktop, account: String, org: String, live: LiveConversations,
                             projects: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".claude/projects"),
-                            now: Date = .now) throws -> [Chat] {
-        let dir = desktop.sessionsRoot.appending(path: account).appending(path: org)
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+                            now: Date = .now, index: ChatIndex = ChatIndex()) throws -> [Chat] {
+        let list = index.list(desktop.sessionsRoot, account: account, org: org)
         var entries: [String: Entry] = [:]
-        for name in names where name.hasPrefix("local_") && name.hasSuffix(".json") {
-            let url = dir.appending(path: name)
-            guard let object = try? JSONObjectText(contentsOf: url) else { continue }
-            let id = String(name.dropLast(".json".count))
-            let parent = object.raw("spawnedFrom")
-                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["sessionId"] as? String
-            entries[id] = Entry(
-                url: url, object: object, id: id, parent: parent, cli: object.string("cliSessionId"),
-                lastActivity: object.raw("lastActivityAt").flatMap { Int64(String(decoding: $0, as: UTF8.self)) } ?? 0,
-                archived: object.raw("isArchived").map { String(decoding: $0, as: UTF8.self) } == "true",
-                armedAtQuit: object.raw("armedWorkAtQuit").flatMap(armedWork))
+        for (id, facts) in list.chats {
+            let name = "local_\(id)"
+            entries[name] = Entry(url: list.dir.appending(path: "\(name).json"), id: name, parent: facts.parent, cli: facts.cli,
+                                  lastActivity: facts.lastActivity, archived: facts.archived)
         }
+        let folders = Files.subdirectories(of: projects)
 
         let since = Int64((now.timeIntervalSince1970 - window) * 1000)
         enum Cut { case work, limit }
@@ -74,7 +69,7 @@ public enum CutOffTurns {
             guard !e.archived, let cli = e.cli else { return nil }
             let isLive = live.ids.contains(cli)
             guard isLive || e.lastActivity >= since else { return nil }
-            let transcript = transcript(cli, in: projects)
+            let transcript = transcript(cli, in: folders)
             let turn = transcript.map(lastTurn) ?? .ended
             if case let .stoppedByLimit(at) = turn { return now.timeIntervalSince(at) < window ? .limit : nil }
             guard isLive else { return nil }
@@ -108,13 +103,13 @@ public enum CutOffTurns {
         var marked: [(Int64, Chat)] = []
         for id in Set(cutUnder.keys).union(limitedSides) {
             let sides = cutUnder[id] ?? 0
-            guard var e = entries[id] else { continue }
-            let chat = Chat(id: String(id.dropFirst("local_".count)), title: e.object.string("title") ?? "", sideSessions: sides)
-            if !e.object.contains("interruptedByQuitAt") {
+            guard let e = entries[id], var object = try? JSONObjectText(contentsOf: e.url) else { continue }
+            let chat = Chat(id: String(id.dropFirst("local_".count)), title: object.string("title") ?? "", sideSessions: sides)
+            if !object.contains("interruptedByQuitAt") {
                 let modified = try? e.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-                try e.object.set("interruptedByQuitAt", raw: Data(String(Int64(now.timeIntervalSince1970 * 1000)).utf8))
-                try e.object.set("interruptedAwaitingPerson", raw: Data("false".utf8))
-                try Files.writeAtomically(e.object.data, to: e.url, modified: modified)
+                try object.set("interruptedByQuitAt", raw: Data(String(Int64(now.timeIntervalSince1970 * 1000)).utf8))
+                try object.set("interruptedAwaitingPerson", raw: Data("false".utf8))
+                try Files.writeAtomically(object.data, to: e.url, modified: modified)
             }
             marked.append((e.lastActivity, chat))
         }
@@ -148,10 +143,10 @@ public enum CutOffTurns {
     /// takes the mark off a chat once it continues it. With `among`, only
     /// those chats (ids without `local_`) are read. Most recently active first.
     public static func waiting(desktop: ClaudeDesktop, account: String, org: String,
-                               among ids: [String]? = nil, now: Date = .now) -> [Chat] {
+                               among ids: [String]? = nil, now: Date = .now, index: ChatIndex = ChatIndex()) -> [Chat] {
         let dir = desktop.sessionsRoot.appending(path: account).appending(path: org)
         let names = ids.map { $0.map { "local_\($0).json" } }
-            ?? ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasPrefix("local_") && $0.hasSuffix(".json") }
+            ?? index.list(desktop.sessionsRoot, account: account, org: org).chats.filter(\.value.interrupted).map { "local_\($0.key).json" }
         let since = (now.timeIntervalSince1970 - window) * 1000
         var waiting: [(Int64, Chat)] = []
         for name in names {
@@ -173,8 +168,8 @@ public enum CutOffTurns {
         return (Date(timeIntervalSince1970: at / 1000), count)
     }
 
-    static func transcript(_ cliSessionID: String, in projects: URL) -> URL? {
-        for dir in Files.subdirectories(of: projects) {
+    static func transcript(_ cliSessionID: String, in folders: [URL]) -> URL? {
+        for dir in folders {
             let url = dir.appending(path: "\(cliSessionID).jsonl")
             if FileManager.default.fileExists(atPath: url.path) { return url }
         }

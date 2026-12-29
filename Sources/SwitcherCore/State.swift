@@ -51,6 +51,9 @@ public struct Account: Codable, Sendable, Identifiable, Equatable {
     /// The account needs to be signed in again before Claude can work in it.
     public var needsSignIn: Bool { signedOut == true || staleSignIn != nil }
 
+    /// Something keeps the account from working until the person deals with it.
+    public var needsRepair: Bool { needsSignIn || problem != nil || isBanned || asksForKYC || !runsClaudeCode }
+
     /// Banned by hand, or suspended by claude.ai: never rotated to.
     public var isBanned: Bool { markedBanned == true || suspended != nil }
 
@@ -185,6 +188,22 @@ public enum SwitchCause: String, Codable, Sendable {
     case byHand, nearlyFull, spendWeekly, signInAgain
 }
 
+/// The person is fixing an account in Claude: automatic switching stays on it
+/// until it works, they are done, or the time is over.
+public struct Repair: Codable, Sendable, Equatable {
+    public var account: String
+    public var until: Date
+    /// Something was wrong with the account when it began; the repair ends
+    /// once nothing is. Otherwise it only ends by hand or by time.
+    public var broken: Bool
+
+    public init(account: String, until: Date, broken: Bool) {
+        self.account = account
+        self.until = until
+        self.broken = broken
+    }
+}
+
 /// What the switcher remembers between runs.
 public struct SwitcherState: Codable, Sendable, Equatable {
     public var accounts: [Account] = []
@@ -234,6 +253,8 @@ public struct SwitcherState: Codable, Sendable, Equatable {
     public var history: [String: UsageHistory] = [:]
     /// Automatic switching is paused until then.
     public var pausedUntil: Date?
+    /// The account being fixed in Claude, which automatic switching stays on.
+    public var repair: Repair?
     /// Tell when one account's extra usage billed today passes this, in its own currency.
     public var extraAlert: Double?
     /// A notification each morning about the day before.
@@ -284,6 +305,7 @@ public struct SwitcherState: Codable, Sendable, Equatable {
         extraTracks = try c.decodeIfPresent([String: ExtraTrack].self, forKey: .extraTracks) ?? d.extraTracks
         history = try c.decodeIfPresent([String: UsageHistory].self, forKey: .history) ?? d.history
         pausedUntil = try c.decodeIfPresent(Date.self, forKey: .pausedUntil)
+        repair = try c.decodeIfPresent(Repair.self, forKey: .repair)
         extraAlert = try c.decodeIfPresent(Double.self, forKey: .extraAlert)
         morningSummary = try c.decodeIfPresent(Bool.self, forKey: .morningSummary) ?? d.morningSummary
         summaryDay = try c.decodeIfPresent(String.self, forKey: .summaryDay)
@@ -298,6 +320,9 @@ public enum Policy {
     public static let thresholds: [Double] = [90, 94, 96, 98]
     /// An automatic switch only goes to an account this far below the threshold.
     static let headroom: Double = 10
+    /// How long automatic switching stays on an account being fixed, so a
+    /// repair someone walked away from does not stop the night's work.
+    public static let repairFor: TimeInterval = 30 * 60
     /// No second automatic switch this soon after the last switch.
     static let cooldown: TimeInterval = 10 * 60
     /// Spend weekly: a week that resets this soon with at most this much used
@@ -382,6 +407,8 @@ public enum Policy {
     /// The account to switch to on its own, why, and how soon.
     public static func autoTarget(_ st: SwitcherState, active: String?, context c: Context) -> (Seat, SwitchCause, Urgency)? {
         let now = c.now
+        // The person is fixing the active account: it stays, whatever is wrong with it.
+        if let repair = st.repair, now < repair.until, st.seat(active)?.account.id == repair.account { return nil }
         // Claude asks for a new sign-in on the active account: its chats can't
         // start, so it moves at once, cooldown or not.
         if st.autoSwitch, c.claudeRunning, st.pausedUntil.map({ now >= $0 }) ?? true,

@@ -34,6 +34,16 @@ public struct JSONObjectText: Sendable, Equatable {
         (try? members().map(\.key)) ?? []
     }
 
+    /// The values of `keys` in the object `data`, as JSON text, in one pass.
+    static func values(in data: Data, _ keys: Set<String>) throws(JSONTextError) -> [String: Data] {
+        let text = JSONObjectText(bytes: Array(data))
+        var out: [String: Data] = [:]
+        for m in try text.members() where keys.contains(m.key) && out[m.key] == nil {
+            out[m.key] = Data(text.bytes[m.valueStart..<m.valueEnd])
+        }
+        return out
+    }
+
     /// The member's value as JSON text.
     public func raw(_ key: String) -> Data? {
         guard let m = try? members().first(where: { $0.key == key }) else { return nil }
@@ -129,8 +139,15 @@ public struct JSONObjectText: Sendable, Equatable {
             guard i < bytes.count, bytes[i] == UInt8(ascii: "\"") else { throw .malformed(at: i) }
             let keyStart = i
             let keyEnd = try skipString(i)
-            guard let key = try? JSONDecoder().decode(String.self, from: Data(bytes[keyStart..<keyEnd])) else {
-                throw .malformed(at: i)
+            let inner = bytes[(keyStart + 1)..<(keyEnd - 1)]
+            let key: String
+            if inner.contains(UInt8(ascii: "\\")) {
+                guard let decoded = try? JSONDecoder().decode(String.self, from: Data(bytes[keyStart..<keyEnd])) else {
+                    throw .malformed(at: i)
+                }
+                key = decoded
+            } else {
+                key = String(decoding: inner, as: UTF8.self)
             }
             i = skipSpace(keyEnd)
             guard i < bytes.count, bytes[i] == UInt8(ascii: ":") else { throw .malformed(at: i) }
@@ -155,7 +172,7 @@ public struct JSONObjectText: Sendable, Equatable {
 
     private func skipSpace(_ start: Int) -> Int {
         var i = start
-        while i < bytes.count, [0x20, 0x09, 0x0A, 0x0D].contains(bytes[i]) { i += 1 }
+        while i < bytes.count, bytes[i] == 0x20 || bytes[i] == 0x0A || bytes[i] == 0x09 || bytes[i] == 0x0D { i += 1 }
         return i
     }
 
