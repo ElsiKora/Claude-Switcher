@@ -90,6 +90,20 @@ public final class ChatIndex: Sendable {
         return lists
     }
 
+    /// The latest copy of every chat over all lists, by its last activity,
+    /// then by its file date.
+    public func latestCopies(_ root: URL) -> [(id: String, url: URL)] {
+        var latest: [String: (facts: Facts, dir: URL)] = [:]
+        for list in scan(root) {
+            for (id, facts) in list.chats {
+                if let known = latest[id]?.facts,
+                   (known.lastActivity, known.modified) >= (facts.lastActivity, facts.modified) { continue }
+                latest[id] = (facts, list.dir)
+            }
+        }
+        return latest.map { ($0.key, $0.value.dir.appending(path: "local_\($0.key).json")) }
+    }
+
     /// One list, `<root>/<account>/<org>`.
     func list(_ root: URL, account: String, org: String) -> List {
         read("\(account)/\(org)", root.appending(path: account).appending(path: org, directoryHint: .isDirectory))

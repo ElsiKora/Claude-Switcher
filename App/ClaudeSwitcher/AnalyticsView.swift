@@ -35,7 +35,12 @@ struct AnalyticsView: View {
                 }
                 planCard(report)
                 chatsCard(report)
-                Text("\(Pricing.source). Counts every Claude Code reply in ~/.claude/projects, subagents included; replies with the same message id count once. The API value is what the same tokens would cost through the API, not what the subscription charges. Usage counts for the account Claude was signed in to at the time; before Claude Switcher\u{2019}s first switch, for the account whose chat list held the chat. Unattributed is usage no account can be named for: terminal sessions, deleted chats, and chats from before Claude Switcher that no account\u{2019}s list kept.")
+                if report.total.unpriced > 0 {
+                    Label("\(compact(report.total.unpriced)) tokens are of models Claude Switcher has no price for yet. They count as tokens, not in the API value.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
+                Text("\(Pricing.source). Counts every Claude Code reply in ~/.claude/projects, subagents included; a reply counts once, also when a continued or forked chat carries it along in another transcript. The API value is what the same tokens would cost through the API, not what the subscription charges. Usage counts for the account Claude was signed in to at the time; before Claude Switcher\u{2019}s first switch, for the account whose chat list held the chat. Unattributed is usage no account can be named for: terminal sessions, deleted chats, and chats from before Claude Switcher that no account\u{2019}s list kept.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -165,8 +170,9 @@ struct AnalyticsView: View {
     // MARK: - Chart
 
     private func chart(_ r: UsageReport) -> some View {
-        let days = split == .model ? r.daysByModel : r.daysByAccount
-        let keys = Array(Set(days.map(\.key))).sorted { label($0).localizedStandardCompare(label($1)) == .orderedAscending }
+        let bars = bars(r)
+        let names = Array(NSOrderedSet(array: bars.map(\.name))) as? [String] ?? []
+        let days = Set(bars.map(\.day)).count
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("By Day").font(.headline).fixedSize()
@@ -176,20 +182,18 @@ struct AnalyticsView: View {
                 Picker("Split", selection: $split) { ForEach(Split.allCases) { Text(LocalizedStringKey($0.rawValue)).tag($0) } }
                     .pickerStyle(.segmented).labelsHidden().frame(width: 180)
             }
-            if days.isEmpty {
+            if bars.isEmpty {
                 ContentUnavailableView("No usage in this range", systemImage: "chart.bar")
                     .frame(height: 220)
             } else {
                 // Stacked segments stay square: rounding each one notches the stack.
-                Chart(days) { day in
-                    BarMark(
-                        x: .value("Day", day.day, unit: .day),
-                        y: .value(metric.rawValue, metric == .cost ? day.total.cost : Double(day.total.tokens.total)))
-                    .foregroundStyle(by: .value(split.rawValue, label(day.key)))
+                Chart(bars) { bar in
+                    BarMark(x: .value("Day", bar.day, unit: .day), y: .value(metric.rawValue, bar.value))
+                        .foregroundStyle(by: .value(split.rawValue, bar.name))
                 }
-                .chartForegroundStyleScale(domain: keys.map(label), range: keys.map(color))
+                .chartForegroundStyleScale(domain: names, range: names.enumerated().map { barColor($0.offset, $0.element) })
                 .chartXAxis {
-                    AxisMarks(values: .stride(by: .day, count: range == .all || range == .month ? 5 : 1)) { _ in
+                    AxisMarks(values: .stride(by: .day, count: max(1, (days + 9) / 10))) { _ in
                         AxisGridLine()
                         AxisValueLabel(format: .dateTime.month(.abbreviated).day(), centered: true)
                     }
@@ -210,17 +214,40 @@ struct AnalyticsView: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 18, style: .continuous))
     }
 
-    private func label(_ key: String) -> String {
-        split == .model ? key : accountName(key)
+    /// One segment of a day's bar.
+    private struct Bar: Identifiable {
+        var id: String { "\(day.timeIntervalSince1970)|\(name)" }
+        var day: Date
+        var name: String
+        var value: Double
     }
 
-    private func color(_ key: String) -> Color {
-        guard split == .account else {
-            let palette: [Color] = [.green, .orange, .blue, .pink, .purple, .teal, .yellow, .red, .indigo, .mint]
-            let sum = key.unicodeScalars.reduce(0) { $0 &+ Int($1.value) }
-            return palette[sum % palette.count]
+    private static let others = String(localized: "Others")
+    private static let palette: [Color] = [.blue, .orange, .purple, .green, .pink, .teal, .yellow, .indigo]
+
+    private func barColor(_ rank: Int, _ name: String) -> Color {
+        name == Self.others ? .gray : Self.palette[rank % Self.palette.count]
+    }
+
+    /// The bars' segments: the largest accounts or models of the range each in
+    /// a color of its own, the rest together, so the chart stays readable
+    /// with dozens of accounts.
+    private func bars(_ r: UsageReport) -> [Bar] {
+        var sums: [String: [Date: Double]] = [:]
+        for day in split == .model ? r.daysByModel : r.daysByAccount {
+            let name = split == .model ? day.key : accountName(day.key)
+            sums[name, default: [:]][day.day, default: 0] += metric == .cost ? day.total.cost : Double(day.total.tokens.total)
         }
-        return accountColor(key)
+        let ranked = sums.sorted { a, b in
+            let (x, y) = (a.value.values.reduce(0, +), b.value.values.reduce(0, +))
+            return x == y ? a.key < b.key : x > y
+        }
+        let top = ranked.count > Self.palette.count + 1 ? Self.palette.count : ranked.count
+        var out = ranked.prefix(top).flatMap { name, days in days.map { Bar(day: $0.key, name: name, value: $0.value) } }
+        var rest: [Date: Double] = [:]
+        for (_, days) in ranked.dropFirst(top) { rest.merge(days, uniquingKeysWith: +) }
+        out += rest.map { Bar(day: $0.key, name: Self.others, value: $0.value) }
+        return out
     }
 
     // MARK: - Breakdown table
@@ -231,10 +258,18 @@ struct AnalyticsView: View {
         var hasDay: Bool { self == .day || self == .dayAccount }
         var hasAccount: Bool { self == .account || self == .dayAccount || self == .accountModel }
         var hasModel: Bool { self == .model || self == .accountModel }
+        var nameTitle: LocalizedStringKey {
+            switch self {
+            case .chat: "Chat"
+            case .model: "Model"
+            default: "Account"
+            }
+        }
     }
 
     private func breakdown(_ r: UsageReport) -> some View {
-        let items = breakdownItems(r).sorted(using: sortOrder)
+        // Equal rows go by what they cost, so no order is left to chance.
+        let items = breakdownItems(r).sorted(using: sortOrder + [KeyPathComparator(\.cost, order: .reverse), KeyPathComparator(\.id)])
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Breakdown").font(.headline).fixedSize()
@@ -243,21 +278,27 @@ struct AnalyticsView: View {
                     ForEach(Grouping.allCases) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
                 }
                 .fixedSize()
+                .onChange(of: group) {
+                    sortOrder = [group.hasDay ? KeyPathComparator(\.day, order: .reverse) : KeyPathComparator(\.cost, order: .reverse)]
+                }
             }
             Table(items, sortOrder: $sortOrder) {
-                TableColumn("Day", value: \.day) { item in
-                    Text(group.hasDay ? item.day.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()) : "–")
-                        .foregroundStyle(group.hasDay ? .primary : .tertiary)
-                }
-                .width(min: 76, ideal: 86)
-                TableColumn("Name", value: \.name) { item in
-                    HStack(spacing: 6) {
-                        if group.hasAccount { Circle().fill(accountColor(item.account)).frame(width: 7, height: 7) }
-                        Text(item.name).lineLimit(1)
+                if group.hasDay {
+                    TableColumn("Day", value: \.day) { item in
+                        Text(item.day.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()))
                     }
+                    .width(min: 76, ideal: 86)
                 }
-                .width(min: 90, ideal: 110)
-                if group.hasModel {
+                if group != .day {
+                    TableColumn(group.nameTitle, value: \.name) { item in
+                        HStack(spacing: 6) {
+                            if group.hasAccount { Circle().fill(accountColor(item.account)).frame(width: 7, height: 7) }
+                            Text(item.name).lineLimit(1)
+                        }
+                    }
+                    .width(min: 90, ideal: group == .chat ? 260 : 130)
+                }
+                if group == .accountModel {
                     TableColumn("Model", value: \.model) { item in Text(item.model).foregroundStyle(.secondary) }
                         .width(min: 55, ideal: 70)
                 }

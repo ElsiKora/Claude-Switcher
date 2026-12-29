@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SwitcherCore
+import Synchronization
 
 /// One Claude Code chat, from the chat lists of every account.
 struct ChatRow: Identifiable, Hashable {
@@ -28,7 +29,8 @@ struct ChatRow: Identifiable, Hashable {
 @MainActor
 @Observable
 final class Insights {
-    private(set) var buckets: [UsageBucket: Tokens] = [:]
+    private(set) var buckets: [UsageBucket: Tokens] = [:] { didSet { version += 1 } }
+    private var version = 0
     /// Share of the transcripts read while indexing, nil when done.
     private(set) var progress: Double?
     private(set) var chats: [ChatRow] = []
@@ -92,14 +94,32 @@ final class Insights {
         }
     }
 
+    /// What the last report was made from; making one walks every bucket, and
+    /// the page asks for it with each redraw.
+    private struct Request: Equatable {
+        var range: Range
+        var from: Date
+        var filter: UsageFilter
+        var timeline: AccountTimeline
+        var extra: [String: ExtraTrack]
+        var version: Int
+    }
+    @ObservationIgnored private var made: (request: Request, report: UsageReport)?
+
     func report(_ range: Range, timeline: AccountTimeline, filter: UsageFilter = .all,
                 extra: [String: ExtraTrack] = [:]) -> UsageReport {
-        UsageReport.make(buckets, timeline: timeline, range: range.dates, filter: filter, extra: extra)
+        let dates = range.dates
+        let request = Request(range: range, from: dates.lowerBound, filter: filter, timeline: timeline, extra: extra, version: version)
+        if let made, made.request == request { return made.report }
+        let report = UsageReport.make(buckets, timeline: timeline, range: dates, filter: filter, extra: extra)
+        made = (request, report)
+        return report
     }
 
     /// Every chat of every account's list, once, with its latest state.
     private static func readChats(_ model: AppModel, report: UsageReport) async -> [ChatRow] {
         let root = model.engine.desktop.sessionsRoot
+        let index = model.engine.chats
         let timeline = model.timeline
         let names = Dictionary(model.accounts.map { ($0.id, $0.displayName) }, uniquingKeysWith: { a, _ in a })
         let live = ClaudeProcess.liveConversations()
@@ -115,21 +135,14 @@ final class Insights {
                 var isArchived: Bool?
                 var interruptedByQuitAt: Double?
             }
-            var newest: [String: (Entry, Date)] = [:]
-            for account in Files.subdirectories(of: root) {
-                for org in Files.subdirectories(of: account) {
-                    for name in (try? FileManager.default.contentsOfDirectory(atPath: org.path)) ?? []
-                    where name.hasPrefix("local_") && name.hasSuffix(".json") {
-                        guard let data = try? Data(contentsOf: org.appending(path: name)),
-                              let e = try? JSONDecoder().decode(Entry.self, from: data) else { continue }
-                        let date = Date(timeIntervalSince1970: (e.lastActivityAt ?? 0) / 1000)
-                        let id = String(name.dropFirst("local_".count).dropLast(".json".count))
-                        if newest[id].map({ date > $0.1 }) ?? true { newest[id] = (e, date) }
-                    }
-                }
+            let copies = index.latestCopies(root)
+            let read = Mutex([(String, Entry, Date)]())
+            DispatchQueue.concurrentPerform(iterations: copies.count) { i in
+                guard let data = try? Data(contentsOf: copies[i].url), let e = try? JSONDecoder().decode(Entry.self, from: data) else { return }
+                read.withLock { $0.append((copies[i].id, e, Date(timeIntervalSince1970: (e.lastActivityAt ?? 0) / 1000))) }
             }
-            return newest.map { id, value in
-                let (e, date) = value
+            let newest = read.withLock { $0 }
+            return newest.map { id, e, date in
                 let cli = e.cliSessionId ?? ""
                 let owner = timeline.account(at: date, conversation: cli)
                 let status: ChatRow.Status =

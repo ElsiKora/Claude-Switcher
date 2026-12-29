@@ -22,7 +22,13 @@ public struct AccountTimeline: Codable, Sendable, Equatable {
 
     public func account(at date: Date, conversation: String) -> String? {
         guard let first = signIns.first, date >= first.date else { return native[conversation] }
-        return signIns.last { $0.date <= date }?.account
+        // The last sign-in at or before `date`; they are in order.
+        var low = 0, high = signIns.count
+        while low < high {
+            let mid = (low + high) / 2
+            if signIns[mid].date <= date { low = mid + 1 } else { high = mid }
+        }
+        return signIns[low - 1].account
     }
 
     /// Adds a sign-in unless it repeats the one in effect.
@@ -141,7 +147,8 @@ public struct UsageReport: Sendable {
     }
 
     public struct Day: Sendable, Identifiable {
-        public var id: Date { day }
+        /// Of the day and the key: a chart keeps one mark per id.
+        public var id: String { "\(day.timeIntervalSince1970)|\(key)" }
         public var day: Date
         public var key: String
         public var total: UsageTotal
@@ -178,18 +185,22 @@ public struct UsageReport: Sendable {
         var daysAccount: [Date: [String: UsageTotal]] = [:]
         struct CellKey: Hashable { var day: Date; var account: String; var model: String }
         var cells: [CellKey: UsageTotal] = [:]
+        var dayOfSlot: [Int: Date] = [:]
         for (bucket, tokens) in buckets {
             let date = bucket.date
             report.byConversation[bucket.conversation, default: UsageTotal()].add(tokens, bucket)
             report.lastUse[bucket.conversation] = max(report.lastUse[bucket.conversation] ?? .distantPast, date)
             guard range.contains(date) else { continue }
-            let account = timeline.account(at: date, conversation: bucket.conversation) ?? ""
+            // By the middle of the quarter hour, so a switch in it errs no more to one side.
+            let middle = date.addingTimeInterval(UsageBucket.length / 2)
+            let account = timeline.account(at: middle, conversation: bucket.conversation) ?? ""
             let model = Pricing.displayName(bucket.model)
-            let day = calendar.startOfDay(for: date)
+            let day = dayOfSlot[bucket.slot] ?? calendar.startOfDay(for: date)
+            dayOfSlot[bucket.slot] = day
             report.accountsSeen.insert(account)
             report.modelsSeen.insert(model)
             guard filter.includes(account: account, model: model) else { continue }
-            let paid = extra[account]?.charged(at: date.addingTimeInterval(UsageBucket.length / 2)) ?? false
+            let paid = extra[account]?.charged(at: middle) ?? false
             cells[CellKey(day: day, account: account, model: model), default: UsageTotal()].add(tokens, bucket, extra: paid)
             report.byConversationInRange[bucket.conversation, default: UsageTotal()].add(tokens, bucket, extra: paid)
             report.total.add(tokens, bucket, extra: paid)

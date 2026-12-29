@@ -1242,6 +1242,89 @@ private func write(_ text: String, _ url: URL) throws {
         #expect(Pricing.displayName("claude-opus-5-5") == "Opus 5.5")
     }
 
+    /// A reply's last record has its full output, a copy of the chat in another
+    /// file adds nothing, and a deleted transcript stays counted.
+    @Test func aReplyCountsOnceOverAllTranscripts() async throws {
+        let root = try tempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let projects = root.appending(path: "projects")
+        func reply(_ id: String, output: Int) -> String {
+            #"{"type":"assistant","timestamp":"2026-10-24T10:00:00.000Z","message":{"id":"\#(id)","model":"claude-opus-5-6","usage":{"input_tokens":1,"output_tokens":\#(output)}}}"# + "\n"
+        }
+        let first = projects.appending(path: "-p/first.jsonl")
+        try write(reply("m1", output: 5) + reply("m1", output: 90) + reply("m2", output: 10), first)
+        let cache = root.appending(path: "cache.json")
+        let index = UsageIndex(projects: projects, cacheURL: cache)
+        #expect(await index.refresh().values.map(\.output) == [100])
+        // The same chat goes on in another folder.
+        try write(reply("m1", output: 90) + reply("m2", output: 10) + reply("m3", output: 1), projects.appending(path: "-q/second.jsonl"))
+        var buckets = await index.refresh()
+        #expect(buckets.values.reduce(0) { $0 + $1.output } == 101)
+        #expect(buckets.values.reduce(0) { $0 + $1.messages } == 3)
+        // The rest of a reply arrives after a restart of the app.
+        try write(reply("m1", output: 90) + reply("m2", output: 10) + reply("m3", output: 1) + reply("m3", output: 7), projects.appending(path: "-q/second.jsonl"))
+        let again = UsageIndex(projects: projects, cacheURL: cache)
+        buckets = await again.refresh()
+        #expect(buckets.values.reduce(0) { $0 + $1.output } == 107)
+        try FileManager.default.removeItem(at: first)
+        #expect(await again.refresh().values.reduce(0) { $0 + $1.output } == 107)
+    }
+
+    /// Read in parts cut anywhere, every line counts in exactly one part.
+    @Test func partsOfATranscriptLoseNoLine() throws {
+        let file = try tempDir().appending(path: "t.jsonl")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        var text = ""
+        for i in 0..<40 {
+            text += #"{"type":"assistant","timestamp":"2026-10-24T10:00:00.000Z","pad":"\#(String(repeating: "x", count: i * 7 % 50))","message":{"id":"m\#(i)","model":"claude-opus-5-6","usage":{"output_tokens":1}}}"# + "\n"
+        }
+        try write(text + "{\"type\":\"assistant\", unfinished", file)
+        let whole = try #require(UsageIndex.read(file.path, from: 0, conversation: "c"))
+        #expect(whole.replies.count == 40 && whole.offset == Int64(text.utf8.count))
+        for part in [50, 187, 1000, 5000] as [Int64] {
+            var ids: [UInt64] = []
+            var last: Int64 = 0
+            for from in stride(from: Int64(0), to: Int64(text.utf8.count), by: Int64.Stride(part)) {
+                let end = from + part < text.utf8.count ? from + part : .max
+                let found = try #require(UsageIndex.read(file.path, from: from, to: end, midLine: from > 0, conversation: "c"))
+                ids += found.replies.map(\.id)
+                last = found.offset
+            }
+            #expect(ids == whole.replies.map(\.id) && last == whole.offset)
+        }
+    }
+
+    @Test func aNewerModelIsNeverPricedAsAnOlderOne() {
+        #expect(Pricing.rates(for: "claude-opus-5-6") == Pricing.Rates(input: 4, output: 20, cacheRead: 0.20))
+        #expect(Pricing.rates(for: "claude-fable-5-2") == Pricing.Rates(input: 8, output: 40, cacheRead: 0.20))
+        #expect(Pricing.rates(for: "claude-sonnet-5-5")?.cacheRead == 0.10)
+        #expect(Pricing.rates(for: "claude-haiku-4-5-20251001")?.input == 1)
+        #expect(Pricing.rates(for: "claude-opus-5-6[1m]")?.input == 4)
+        #expect(Pricing.rates(for: "claude-opus-5-9") == nil)
+    }
+
+    /// Two accounts on one day are two entries of the chart, and the parts add up.
+    @Test func daysAndTotalsAddUp() {
+        var timeline = AccountTimeline()
+        timeline.record("A", at: Date(timeIntervalSince1970: 0))
+        timeline.record("B", at: Date(timeIntervalSince1970: 1_800_000_000))
+        var tokens = Tokens()
+        tokens.output = 1_000_000
+        tokens.messages = 1
+        let slot = UsageBucket.slot(Date(timeIntervalSince1970: 1_800_000_000))
+        var buckets: [UsageBucket: Tokens] = [:]
+        for s in [slot - 4, slot + 4] {
+            buckets[UsageBucket(slot: s, model: "claude-opus-5-6", fast: false, longPrompt: false, conversation: "c")] = tokens
+        }
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let r = UsageReport.make(buckets, timeline: timeline, range: .distantPast ... .distantFuture, calendar: utc)
+        #expect(r.daysByAccount.map(\.key) == ["A", "B"] && Set(r.daysByAccount.map(\.day)).count == 1)
+        #expect(Set(r.daysByAccount.map(\.id)).count == 2)
+        #expect(r.daysByAccount.reduce(0) { $0 + $1.total.cost } == r.total.cost && r.total.cost == 40)
+        #expect(r.cells.reduce(0) { $0 + $1.total.cost } == 40)
+    }
+
     @Test func usageCountsForTheAccountSignedInThen() {
         var timeline = AccountTimeline()
         timeline.native = ["old": "A"]
@@ -1271,6 +1354,14 @@ private func write(_ text: String, _ url: URL) throws {
         for (model, t) in report.byModel.sorted(by: { $0.value.cost > $1.value.cost }).prefix(8) {
             print("MODEL \(model): \(t.tokens.messages) msgs, \(t.tokens.total / 1_000_000)M tokens, $\(Int(t.cost))")
         }
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let days = UsageReport.make(buckets, timeline: AccountTimeline(), range: Date.distantPast...Date.distantFuture, calendar: utc)
+        for day in Dictionary(grouping: days.cells, by: \.day).sorted(by: { $0.key < $1.key }).suffix(14) {
+            let t = day.value.reduce(into: Tokens()) { $0 = $0 + $1.total.tokens }
+            print("DAY", day.key.formatted(.iso8601.year().month().day()), t.messages, t.input + t.cacheRead + t.write5m + t.write1h, t.output)
+        }
         try? FileManager.default.removeItem(at: cache)
+        try? FileManager.default.removeItem(at: cache.deletingPathExtension().appendingPathExtension("replies"))
     }
 }
