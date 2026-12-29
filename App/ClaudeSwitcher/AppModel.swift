@@ -766,9 +766,12 @@ final class AppModel {
         }.value
         follower = after
         staleLog = follower
+        // A line that names only a workspace counts for an account only if no other account here has it.
+        var owners: [String: Int] = [:]
+        for a in state.accounts { for org in Set(a.orgIDs) { owners[org, default: 0] += 1 } }
         for account in state.accounts {
             let mine = evidence.filter { e in
-                e.account == account.id || (e.account == nil && e.org.map(account.orgIDs.contains) == true)
+                e.account == account.id || (e.account == nil && e.org.map { account.orgIDs.contains($0) && owners[$0] == 1 } == true)
             }
             guard !mine.isEmpty || account.staleSignIn != nil else { continue }
             let store = cookieStore(for: account)
@@ -778,6 +781,9 @@ final class AppModel {
                 state.update(account.id) { $0.staleSignIn = StaleSignIn(sessionKeyHash: key.hash, since: stale.at) }
                 record(String(localized: "Claude asks to sign in to \(account.displayName) again: claude.ai calls its sign-in too old, so chats can\u{2019}t start there. Automatic switching leaves it out until it is signed in anew."), isError: true)
                 notifier.signInAgain(account, active: account.id == active)
+            } else if first, account.staleSignIn?.sessionKeyHash == key.hash {
+                // Read again from everything Claude kept, nothing says this key is stale any more.
+                state.update(account.id) { $0.staleSignIn = nil }
             } else if let stale = account.staleSignIn, stale.sessionKeyHash != key.hash {
                 state.update(account.id) { $0.staleSignIn = nil }
                 record(String(localized: "\(account.displayName) is signed in anew. It is back in rotation."))
