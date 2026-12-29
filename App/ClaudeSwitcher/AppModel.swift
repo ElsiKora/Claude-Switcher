@@ -132,6 +132,24 @@ final class AppModel {
         accounts.filter { $0.id == active } + accounts.filter { $0.id != active }
     }
 
+    /// Whether automatic switching can move to the account now: it runs Claude
+    /// Code, has a working sign-in, and nothing leaves it out (by hand,
+    /// Enterprise, KYC, banned, suspended, a sign-in too old).
+    func inRotation(_ account: Account) -> Bool {
+        account.runsClaudeCode && !state.leftOut(account) && !account.needsSignIn && hasSignIn(account) && account.problem == nil
+    }
+
+    /// The accounts a filter shows, the active one first; the active one always.
+    func accounts(_ filter: AccountFilter) -> [Account] {
+        sortedAccounts.filter { a in
+            switch filter {
+            case .all: true
+            case .inRotation: a.id == active || inRotation(a)
+            case .outOfRotation: a.id == active || !inRotation(a)
+            }
+        }
+    }
+
     /// Every account in every workspace, the active account's first.
     var sortedSeats: [Seat] {
         sortedAccounts.flatMap { a in state.seats.filter { $0.account.id == a.id } }

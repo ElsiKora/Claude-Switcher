@@ -6,6 +6,8 @@ import SwitcherCore
 struct MenuPanel: View {
     @Environment(AppModel.self) private var model
 
+    @AppStorage(AccountFilter.storageKey) private var filter: AccountFilter = .all
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -26,15 +28,26 @@ struct MenuPanel: View {
             }
 
             // Workspaces are switched in Claude itself; here each account shows the one it has open.
-            let others = model.sortedAccounts.filter { $0.id != model.active }.compactMap { model.state.seat(of: $0) }
+            let others = model.accounts(filter).filter { $0.id != model.active }.compactMap { model.state.seat(of: $0) }
             if model.accounts.isEmpty {
                 Text("Sign in to Claude as usual. The account shows up here within a minute.")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-            } else if !others.isEmpty {
-                SectionTitle("Switch To")
+            } else if model.accounts.count > 1 {
+                HStack {
+                    SectionTitle("Switch To")
+                    Spacer()
+                    AccountFilterMenu().padding(.trailing, 12)
+                }
+                if others.isEmpty {
+                    Text("No account here. Choose another filter.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                }
                 VStack(spacing: 0) {
                     ForEach(others) { seat in
                         PanelAccountRow(seat: seat)

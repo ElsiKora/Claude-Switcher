@@ -17,12 +17,13 @@ struct MainWindow: View {
     static let id = "accounts"
 
     @Environment(AppModel.self) private var model
+    @AppStorage(AccountFilter.storageKey) private var filter: AccountFilter = .all
 
     var body: some View {
         NavigationSplitView {
             List(selection: Binding(get: { model.selection }, set: { model.selection = $0 })) {
-                Section("Accounts") {
-                    ForEach(model.sortedAccounts) { account in
+                Section {
+                    ForEach(model.accounts(filter)) { account in
                         AccountRow(account: account)
                             .tag(SidebarItem.account(account.id))
                             .contextMenu {
@@ -33,6 +34,12 @@ struct MainWindow: View {
                                 Divider()
                                 ChromeMenuItems(account: account)
                             }
+                    }
+                } header: {
+                    HStack {
+                        Text("Accounts")
+                        Spacer()
+                        AccountFilterMenu()
                     }
                 }
                 Section("Claude Code") {

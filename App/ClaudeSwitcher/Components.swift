@@ -184,6 +184,59 @@ struct KYCBadge: View {
     }
 }
 
+/// Which accounts the lists show; kept between launches.
+enum AccountFilter: String, CaseIterable, Identifiable {
+    case all, inRotation, outOfRotation
+
+    static let storageKey = "accountFilter"
+    var id: String { rawValue }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .all: "All"
+        case .inRotation: "In Rotation"
+        case .outOfRotation: "Not in Rotation"
+        }
+    }
+}
+
+/// The filter of the account lists, with how many accounts each choice shows.
+struct AccountFilterMenu: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage(AccountFilter.storageKey) private var filter: AccountFilter = .all
+
+    var body: some View {
+        Menu {
+            Picker("Show", selection: $filter) {
+                ForEach(AccountFilter.allCases) { f in
+                    Text("\(Text(f.title)) (\(count(f)))").tag(f)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label {
+                Text(filter.title)
+            } icon: {
+                Image(systemName: filter == .all ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+            }
+            .labelStyle(.titleAndIcon)
+            .font(.system(size: 11, weight: .medium))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
+        .fixedSize()
+        .help("Shows all accounts, only those automatic switching can move to, or only those it leaves out.")
+    }
+
+    private func count(_ f: AccountFilter) -> Int {
+        switch f {
+        case .all: model.accounts.count
+        case .inRotation: model.accounts.filter(model.inRotation).count
+        case .outOfRotation: model.accounts.filter { !model.inRotation($0) }.count
+        }
+    }
+}
+
 /// "Banned" for an account marked so by hand, "Suspended" for one claude.ai suspended.
 struct BannedBadge: View {
     let account: Account
