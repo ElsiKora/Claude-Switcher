@@ -20,6 +20,9 @@ enum Entry {
         if let i = CommandLine.arguments.firstIndex(of: "--probe-account") {
             ProbeAccountCommand.run(CommandLine.arguments.dropFirst(i + 1))
         }
+        if CommandLine.arguments.contains("--probe-stale") {
+            ProbeStaleCommand.run()
+        }
         if CommandLine.arguments.contains("--probe-subscriptions") {
             ProbeSubscriptionsCommand.run()
         }
@@ -452,6 +455,39 @@ enum ProbeSubscriptionsCommand {
             done.signal()
         }
         done.wait()
+        exit(0)
+    }
+}
+
+/// `ClaudeSwitcher --probe-stale` prints the shape of Claude's
+/// `oauth:staleSessionLatch`: its keys and the kinds of their values, long
+/// strings shortened to their length. Reads only.
+enum ProbeStaleCommand {
+    static func run() -> Never {
+        do {
+            let config = try JSONObjectText(contentsOf: ClaudeDesktop.standard.configURL)
+            guard let value = config.string("oauth:staleSessionLatch"), let data = Data(base64Encoded: value) else {
+                print("no latch"); exit(0)
+            }
+            let plain = try SafeStorage.shared.decrypt(data)
+            let json = try JSONSerialization.jsonObject(with: plain)
+            func shape(_ v: Any, _ depth: Int) -> Any {
+                if let o = v as? [String: Any] { return o.mapValues { shape($0, depth + 1) } }
+                if let l = v as? [Any] { return l.map { shape($0, depth + 1) } }
+                if let s = v as? String { return s.count > 40 ? "<\(s.count) chars: \(s.prefix(8))…>" : s }
+                return v
+            }
+            let out = try JSONSerialization.data(withJSONObject: shape(json, 0), options: [.prettyPrinted, .sortedKeys])
+            print(String(decoding: out, as: UTF8.self))
+            let engine = SwitchEngine()
+            let active = try? engine.desktop.activeAccount()
+            let evidence = try StaleSignIn.latch(config: engine.desktop.configURL)
+            for account in engine.store.loadState().accounts where evidence.contains(where: { $0.account == account.id }) {
+                let store = account.id == active ? engine.desktop.cookieFiles[0] : engine.store.signInDir(account.id).appending(path: "Cookies")
+                let key = try StaleSignIn.sessionKey(in: store)
+                print("\(account.displayName): key created \(key?.created.description ?? "-"), latch names this key: \(evidence.contains { $0.sessionKeyHash == key?.hash })")
+            }
+        } catch { print("error: \(error)") }
         exit(0)
     }
 }

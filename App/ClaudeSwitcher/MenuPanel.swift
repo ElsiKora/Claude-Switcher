@@ -179,7 +179,7 @@ struct PanelAccountRow: View {
     var body: some View {
         Button {
             // Claude would only open on its sign-in screen.
-            if seat.account.signedOut == true, seat.account.id != model.active { return model.signIn(seat.account) }
+            if seat.account.needsSignIn, seat.account.id != model.active { return model.signIn(seat.account) }
             guard canSwitch else { return }
             Task { await model.switchTo(seat) }
         } label: {
@@ -234,7 +234,7 @@ struct PanelAccountRow: View {
         .buttonStyle(.plain)
         .opacity(seat.runsClaudeCode ? 1 : 0.55)
         .onHover { hovering = $0 }
-        .help(seat.account.signedOut == true ? "Sign \(seat.displayName) in again in a Chrome window; Claude keeps running"
+        .help(seat.account.needsSignIn ? "Sign \(seat.displayName) in again in a Chrome window; Claude keeps running"
               : canSwitch ? "Switch Claude to \(seat.displayName)" : "")
         .contextMenu {
             AccountUpkeepItems(account: seat.account)
@@ -248,6 +248,7 @@ struct PanelAccountRow: View {
         if seat.awaitsKYC { return String(localized: "Waiting for KYC on claude.ai") }
         if !seat.runsClaudeCode { return String(localized: "Free plan · not in rotation") }
         if model.signingIn[seat.account.id] != nil { return String(localized: "Signing in in Chrome…") }
+        if seat.account.staleSignIn != nil { return String(localized: "Claude asks to sign in again. Click to sign in") }
         if seat.account.signedOut == true { return String(localized: "Signed out. Click to sign in again") }
         if let problem = seat.problem { return problem }
         if !model.hasSignIn(seat.account) { return String(localized: "Sign in again from its menu") }

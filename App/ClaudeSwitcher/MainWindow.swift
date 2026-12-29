@@ -113,7 +113,7 @@ struct AccountRow: View {
 
     /// "Active", or its limits; with the workspace open for an account that has several.
     private var rowSubtitle: String {
-        if account.isBanned { return usageSummary(account, now: model.now) }
+        if account.isBanned || account.staleSignIn != nil { return usageSummary(account, now: model.now) }
         if account.awaitsKYC { return String(localized: "Waiting for KYC on claude.ai") }
         if !account.runsClaudeCode {
             return account.id == model.active ? String(localized: "Active · free plan") : String(localized: "Free plan · not in rotation")

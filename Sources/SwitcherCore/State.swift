@@ -14,6 +14,9 @@ public struct Account: Codable, Sendable, Identifiable, Equatable {
     public var markedBanned: Bool?
     /// claude.ai suspended or disabled the account: left out of switching.
     public var suspended: Suspension?
+    /// claude.ai called the account's sign-in too old for Claude: Claude
+    /// shows "Sign in again" with it until the person signs in anew.
+    public var staleSignIn: StaleSignIn?
     /// claude.ai ended the saved sign-in: the account needs a new one.
     public var signedOut: Bool?
     /// The workspaces of an account that has more than one with Claude
@@ -44,6 +47,9 @@ public struct Account: Codable, Sendable, Identifiable, Equatable {
     /// Whether claude.ai keeps the workspace Claude has open turned off until
     /// the account verifies its identity.
     public var awaitsKYC: Bool { kycPending?.contains(org) == true }
+
+    /// The account needs to be signed in again before Claude can work in it.
+    public var needsSignIn: Bool { signedOut == true || staleSignIn != nil }
 
     /// Banned by hand, or suspended by claude.ai: never rotated to.
     public var isBanned: Bool { markedBanned == true || suspended != nil }
@@ -150,11 +156,11 @@ extension SwitcherState {
         accounts.flatMap { a -> [Seat] in
             guard let orgs = a.orgs, orgs.count > 1 else {
                 return [Seat(account: a, orgID: a.org, org: nil, usage: a.usage, problem: a.problem,
-                             excluded: (excludeEnterprise && a.isEnterprise) || a.awaitsKYC || a.isBanned, subscription: plans[a.org])]
+                             excluded: (excludeEnterprise && a.isEnterprise) || a.awaitsKYC || a.isBanned || a.staleSignIn != nil, subscription: plans[a.org])]
             }
             return orgs.map { Seat(account: a, orgID: $0.id, org: $0, usage: $0.usage, problem: $0.problem ?? a.problem,
                                    excluded: $0.excluded || (excludeEnterprise && $0.kind == .enterprise)
-                                       || a.kycPending?.contains($0.id) == true || a.isBanned,
+                                       || a.kycPending?.contains($0.id) == true || a.isBanned || a.staleSignIn != nil,
                                    subscription: plans[$0.id]) }
         }
     }
@@ -176,7 +182,7 @@ extension SwitcherState {
 }
 
 public enum SwitchCause: String, Codable, Sendable {
-    case byHand, nearlyFull, spendWeekly
+    case byHand, nearlyFull, spendWeekly, signInAgain
 }
 
 /// What the switcher remembers between runs.
@@ -376,6 +382,12 @@ public enum Policy {
     /// The account to switch to on its own, why, and how soon.
     public static func autoTarget(_ st: SwitcherState, active: String?, context c: Context) -> (Seat, SwitchCause, Urgency)? {
         let now = c.now
+        // Claude asks for a new sign-in on the active account: its chats can't
+        // start, so it moves at once, cooldown or not.
+        if st.autoSwitch, c.claudeRunning, st.pausedUntil.map({ now >= $0 }) ?? true,
+           let cur = st.seat(active), cur.account.staleSignIn != nil, let best = best(st, cur: cur, now: now) {
+            return (best, .signInAgain, .now)
+        }
         // Adding several accounts holds chats, but running out still moves on:
         // the switch ends the mode and continues the held chats there.
         guard c.claudeRunning, st.pausedUntil.map({ now >= $0 }) ?? true,

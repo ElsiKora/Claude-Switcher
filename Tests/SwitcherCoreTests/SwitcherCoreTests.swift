@@ -763,6 +763,49 @@ private func write(_ text: String, _ url: URL) throws {
     }
 }
 
+@Suite struct StaleSignInTests {
+    /// Claude's latch and log name the account claude.ai refused, and a refusal
+    /// counts only for the key it was made with.
+    @Test func latchAndLogNameTheStaleAccount() throws {
+        let latch = Data(#"{"failures":{"acct:a|client:o:https://api.anthropic.com:user:inference user:profile":{"type":"session_stale_relogin","detail":"x"},"acct:b|client:p:aud:s":{"type":"other"}},"sessionKeyHash":"h","storedAt":1798543720743}"#.utf8)
+        #expect(StaleSignIn.latch(latch) == [.init(account: "a", org: "o", at: Date(timeIntervalSince1970: 1_798_543_720.743), sessionKeyHash: "h")])
+        let log = """
+            2026-12-28 06:13:54 [info] [oauth-v2] short-circuiting fresh /authorize on latched session_stale_relogin for cacheKey=acct:a4d4bf0d-8c4d-4f42-b818-959f9df8da7f|9d1c250a-e61b-44d9-88ed-5944d1962f5e:62e3be51-0f8e-4a87-b070-4a72d24fb329:https://api.anthropic.com:user:inference
+            2026-12-27 07:34:16 [info] [oauth-v2] fresh exchange failed for orgId=89104ce8-4202-4236-8745-3ca461c45ede (session_stale_relogin)
+            2026-12-27 07:35:00 [info] Starting local session local_1
+            """
+        let found = StaleSignIn.log(Substring(log))
+        #expect(found.map(\.account) == ["a4d4bf0d-8c4d-4f42-b818-959f9df8da7f", nil])
+        #expect(found.map(\.org) == ["62e3be51-0f8e-4a87-b070-4a72d24fb329", "89104ce8-4202-4236-8745-3ca461c45ede"])
+        let at = found[0].at
+        #expect(StaleSignIn.applies(found[0], to: (hash: "x", created: at.addingTimeInterval(-60))))
+        #expect(!StaleSignIn.applies(found[0], to: (hash: "x", created: at.addingTimeInterval(60))))
+        let named = StaleSignIn.Evidence(account: "a", org: nil, at: .distantPast, sessionKeyHash: StaleSignIn.hash("k"))
+        #expect(StaleSignIn.applies(named, to: (hash: StaleSignIn.hash("k"), created: .now)))
+        #expect(!StaleSignIn.applies(named, to: (hash: StaleSignIn.hash("new"), created: .distantPast)))
+    }
+
+    /// A stale active account moves at once to one with room, and no stale account is moved to.
+    @Test func aStaleAccountIsLeftAtOnce() {
+        let now = Date.now
+        func account(_ id: String, _ weekly: Double) -> Account {
+            var a = Account(profile: Profile(accountID: id, organizationID: "o-\(id)", name: id, email: "\(id)@example.com", plan: "Max"))
+            a.usage = Usage(session: 0, sessionReset: nil, weekly: weekly, weeklyReset: now.addingTimeInterval(86_400), checkedAt: now)
+            return a
+        }
+        var stale = account("a", 10)
+        stale.staleSignIn = StaleSignIn(sessionKeyHash: "h", since: now)
+        var other = account("c", 5)
+        other.staleSignIn = StaleSignIn(sessionKeyHash: "h2", since: now)
+        var st = SwitcherState()
+        st.autoSwitch = true
+        st.lastSwitch = now
+        st.accounts = [stale, account("b", 40), other]
+        let pick = Policy.autoTarget(st, active: "a/o-a", context: .init(claudeRunning: true, now: now))
+        #expect(pick?.0.id == "b/o-b" && pick?.1 == .signInAgain && pick?.2 == .now)
+    }
+}
+
 @Suite struct BannedTests {
     /// A suspension in claude.ai's error answers, and not in its other refusals.
     @Test func errorsTellASuspension() {

@@ -167,6 +167,9 @@ final class AppModel {
         case .nearlyFull:
             let from = state.account(state.lastFrom)?.displayName ?? String(localized: "the last account")
             return String(localized: "Switched at \(time): \(from) was nearly full.")
+        case .signInAgain:
+            let from = state.account(state.lastFrom)?.displayName ?? String(localized: "the last account")
+            return String(localized: "Switched at \(time): Claude asked to sign in to \(from) again.")
         case .spendWeekly:
             let reset = state.spendUntil?.formatted(.dateTime.weekday().hour().minute()) ?? ""
             return String(localized: "Switched at \(time) to use this account\u{2019}s week before it resets \(reset).")
@@ -414,6 +417,7 @@ final class AppModel {
             await refreshProfile(a.id, token: nil)
             syncing.remove(a.id)
         }
+        await noteStaleSignIns()
         save()
 
         if let added, addingSince != nil {
@@ -735,6 +739,52 @@ final class AppModel {
         await refreshPlans(id)
     }
 
+    /// Claude's log, read as it grows; nil until the first refresh reads the whole of it.
+    private var staleLog: LogFollower?
+
+    /// Accounts whose sign-in claude.ai called too old for Claude, from
+    /// Claude's latch and its log. One is marked while its `sessionKey` is
+    /// the refused one, and cleared once it changes: a new sign-in.
+    private func noteStaleSignIns() async {
+        let logs = engine.desktop.root.deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Logs/Claude", directoryHint: .isDirectory)
+        var follower = staleLog ?? LogFollower(url: logs.appending(path: "main.log"))
+        let first = staleLog == nil
+        let config = engine.desktop.configURL
+        let (evidence, after) = await Task.detached { [follower] in
+            var f = follower
+            var found = (try? StaleSignIn.latch(config: config)) ?? []
+            // The first time, the rotated logs too: what happened before the switcher started.
+            if first {
+                for name in ["main3.log", "main2.log", "main1.log"] {
+                    var old = LogFollower(url: logs.appending(path: name))
+                    found += StaleSignIn.log(old.read())
+                }
+            }
+            found += StaleSignIn.log(f.read())
+            return (found, f)
+        }.value
+        follower = after
+        staleLog = follower
+        for account in state.accounts {
+            let mine = evidence.filter { e in
+                e.account == account.id || (e.account == nil && e.org.map(account.orgIDs.contains) == true)
+            }
+            guard !mine.isEmpty || account.staleSignIn != nil else { continue }
+            let store = cookieStore(for: account)
+            guard let key = await Task.detached(operation: { try? StaleSignIn.sessionKey(in: store) }).value else { continue }
+            if let stale = mine.filter({ StaleSignIn.applies($0, to: key) }).max(by: { $0.at < $1.at }) {
+                guard account.staleSignIn?.sessionKeyHash != key.hash else { continue }
+                state.update(account.id) { $0.staleSignIn = StaleSignIn(sessionKeyHash: key.hash, since: stale.at) }
+                record(String(localized: "Claude asks to sign in to \(account.displayName) again: claude.ai calls its sign-in too old, so chats can\u{2019}t start there. Automatic switching leaves it out until it is signed in anew."), isError: true)
+                notifier.signInAgain(account, active: account.id == active)
+            } else if let stale = account.staleSignIn, stale.sessionKeyHash != key.hash {
+                state.update(account.id) { $0.staleSignIn = nil }
+                record(String(localized: "\(account.displayName) is signed in anew. It is back in rotation."))
+            }
+        }
+    }
+
     /// claude.ai suspended the account: it leaves rotation, and its usage is no
     /// longer read; its workspaces are checked every half hour.
     private func suspend(_ id: String, _ reason: String) {
@@ -878,7 +928,7 @@ final class AppModel {
         case .spendWeekly:
             state.spending = target.id
             state.spendUntil = target.usage?.weeklyReset
-        case .nearlyFull:
+        case .nearlyFull, .signInAgain:
             break
         }
         active = target.account.id
@@ -1461,6 +1511,7 @@ final class AppModel {
         let base = switch cause {
         case .byHand: String(localized: "Switched to \(name).")
         case .nearlyFull: String(localized: "Switched to \(name) on its own: the active account was nearly full.")
+        case .signInAgain: String(localized: "Switched to \(name) on its own: Claude asked to sign in to the active account again.")
         case .spendWeekly: String(localized: "Switched to \(name) on its own to use its week before it resets.")
         }
         var text = base + " " + String(localized: "\(report.chats) chats and \(report.projects) projects brought along.")

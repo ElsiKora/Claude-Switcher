@@ -93,6 +93,7 @@ func percentText(_ value: Double?) -> String {
 /// One line under an account name: both limits, or why there are none.
 func usageSummary(_ account: Account, now: Date) -> String {
     if account.markedBanned == true { return String(localized: "Banned · not in rotation") }
+    if account.staleSignIn != nil { return String(localized: "Claude asks to sign in again · not in rotation") }
     if account.suspended != nil { return String(localized: "Suspended by claude.ai · not in rotation") }
     if account.awaitsKYC { return String(localized: "Waiting for KYC on claude.ai") }
     if let problem = account.problem { return problem }

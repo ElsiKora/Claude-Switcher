@@ -502,8 +502,8 @@ struct SwitchButton: View {
 
     var body: some View {
         Button(title) { Task { await model.switchTo(account) } }
-        .disabled(model.isBusy || !model.hasSignIn(account) || account.signedOut == true)
-        .help(model.hasSignIn(account) && account.signedOut != true
+        .disabled(model.isBusy || !model.hasSignIn(account) || account.needsSignIn)
+        .help(model.hasSignIn(account) && !account.needsSignIn
               ? "Restarts Claude signed in as \(account.displayName)" : "Sign in again first")
     }
 }
@@ -540,7 +540,7 @@ struct SignInRow: View {
     let account: Account
 
     private var isActive: Bool { account.id == model.active }
-    private var signedOut: Bool { account.signedOut == true }
+    private var signedOut: Bool { account.needsSignIn }
 
     var body: some View {
         LabeledContent {
@@ -571,7 +571,7 @@ struct SignInRow: View {
             .fixedSize()
         } label: {
             Label {
-                Text(signedOut ? "Signed out" : "Sign-in")
+                Text(account.staleSignIn != nil ? "Sign-in too old" : signedOut ? "Signed out" : "Sign-in")
                 Text(detail)
             } icon: {
                 SettingsIcon(systemName: "person.badge.key.fill", color: signedOut ? .orange : .green)
@@ -595,6 +595,11 @@ struct SignInRow: View {
         case nil: break
         }
         if isActive { return String(localized: "Claude is signed in as this account now.") }
+        if account.staleSignIn != nil {
+            return isActive
+                ? String(localized: "claude.ai calls this sign-in too old, so Claude shows \u{201C}Sign in again\u{201D}. Sign in in Claude, or switch to another account.")
+                : String(localized: "claude.ai calls this sign-in too old, so Claude would show \u{201C}Sign in again\u{201D}. Sign in again here; Claude keeps working in its own account.")
+        }
         return signedOut
             ? String(localized: "claude.ai ended this sign-in. Sign in again here; Claude keeps working in its own account.")
             : String(localized: "Saved. Change the name on claude.ai, then sync to see it here.")
