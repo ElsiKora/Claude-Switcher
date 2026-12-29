@@ -16,6 +16,7 @@ struct AccountDetail: View {
             Section {
                 header
                 SignInRow(account: account)
+                BannedRow(account: account)
                 if account.asksForKYC {
                     LabeledContent {
                         Button("Verify in Chrome") { Task { await model.openInChrome(account, page: .home) } }
@@ -504,6 +505,31 @@ struct SwitchButton: View {
         .disabled(model.isBusy || !model.hasSignIn(account) || account.signedOut == true)
         .help(model.hasSignIn(account) && account.signedOut != true
               ? "Restarts Claude signed in as \(account.displayName)" : "Sign in again first")
+    }
+}
+
+/// Banned by hand, and what claude.ai says when it suspended the account.
+struct BannedRow: View {
+    @Environment(AppModel.self) private var model
+    let account: Account
+
+    var body: some View {
+        if let suspension = account.suspended {
+            Label {
+                Text("Suspended by claude.ai")
+                Text("\(suspension.reason) Since \(suspension.since.formatted(.dateTime.day().month(.abbreviated).hour().minute())). Automatic switching leaves it out; Claude Switcher checks claude.ai every half hour and puts it back when the suspension ends.")
+            } icon: {
+                SettingsIcon(systemName: "nosign", color: .red)
+            }
+        }
+        Toggle(isOn: Binding(get: { account.markedBanned == true }, set: { model.setBanned(account, $0) })) {
+            Label {
+                Text("Banned")
+                Text("Leaves the account out of automatic switching and stops reading its usage, until you turn this off.")
+            } icon: {
+                SettingsIcon(systemName: "nosign", color: account.markedBanned == true ? .red : .gray)
+            }
+        }
     }
 }
 

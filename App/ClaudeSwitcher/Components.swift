@@ -92,6 +92,8 @@ func percentText(_ value: Double?) -> String {
 
 /// One line under an account name: both limits, or why there are none.
 func usageSummary(_ account: Account, now: Date) -> String {
+    if account.markedBanned == true { return String(localized: "Banned · not in rotation") }
+    if account.suspended != nil { return String(localized: "Suspended by claude.ai · not in rotation") }
     if account.awaitsKYC { return String(localized: "Waiting for KYC on claude.ai") }
     if let problem = account.problem { return problem }
     guard let u = account.usage?.current(at: now) else { return String(localized: "Checking usage…") }
@@ -181,6 +183,27 @@ struct KYCBadge: View {
     }
 }
 
+/// "Banned" for an account marked so by hand, "Suspended" for one claude.ai suspended.
+struct BannedBadge: View {
+    let account: Account
+    var size: CGFloat = 10
+
+    var body: some View {
+        if account.isBanned {
+            let byHand = account.markedBanned == true
+            Label { Text(byHand ? "Banned" : "Suspended") } icon: { Image(systemName: "nosign") }
+                .labelStyle(.titleAndIcon)
+                .font(.system(size: size, weight: .bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(Color.red.gradient, in: .capsule)
+                .help(byHand ? String(localized: "Marked banned by hand. Automatic switching leaves it out and its usage isn\u{2019}t read.")
+                      : String(localized: "claude.ai suspended this account: \(account.suspended?.reason ?? ""). Automatic switching leaves it out; Claude Switcher checks claude.ai every half hour."))
+        }
+    }
+}
+
 /// "3d" for days left, "18h" in the last day.
 func timeLeft(until end: Date, now: Date) -> String {
     let seconds = max(0, end.timeIntervalSince(now))
@@ -225,6 +248,11 @@ struct AccountUpkeepItems: View {
     var body: some View {
         Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") { Task { await model.sync(account) } }
             .disabled(model.isBusy || model.syncing.contains(account.id))
+        if account.markedBanned == true {
+            Button("Unmark as Banned", systemImage: "checkmark.circle") { model.setBanned(account, false) }
+        } else {
+            Button("Mark as Banned", systemImage: "nosign") { model.setBanned(account, true) }
+        }
         if account.id != model.active {
             if model.signingIn[account.id] == nil {
                 Button("Sign In Again…", systemImage: "person.badge.key") { model.signIn(account) }

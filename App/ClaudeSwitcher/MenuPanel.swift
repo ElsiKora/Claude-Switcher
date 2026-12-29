@@ -196,6 +196,7 @@ struct PanelAccountRow: View {
                         WeeklyOnlyBadge(usage: seat.usage)
                         ResetsBadge(resets: seat.usage?.resets, now: model.now)
                         SubscriptionBadge(subscription: seat.subscription, now: model.now)
+                        BannedBadge(account: seat.account)
                         if seat.awaitsKYC {
                             KYCBadge()
                         }
@@ -243,6 +244,7 @@ struct PanelAccountRow: View {
     }
 
     private var subtitle: String {
+        if seat.account.isBanned { return usageSummary(seat.account, now: model.now) }
         if seat.awaitsKYC { return String(localized: "Waiting for KYC on claude.ai") }
         if !seat.runsClaudeCode { return String(localized: "Free plan · not in rotation") }
         if model.signingIn[seat.account.id] != nil { return String(localized: "Signing in in Chrome…") }

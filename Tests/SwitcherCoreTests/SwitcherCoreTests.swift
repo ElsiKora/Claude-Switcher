@@ -763,6 +763,48 @@ private func write(_ text: String, _ url: URL) throws {
     }
 }
 
+@Suite struct BannedTests {
+    /// A suspension in claude.ai's error answers, and not in its other refusals.
+    @Test func errorsTellASuspension() {
+        let suspended = Data(#"{"type":"error","error":{"type":"permission_error","message":"Your account has been suspended."}}"#.utf8)
+        #expect(Suspension.reason(inError: suspended) == "Your account has been suspended.")
+        let code = Data(#"{"error":{"type":"permission_error","message":"Forbidden","details":{"error_code":"account_disabled"}}}"#.utf8)
+        #expect(Suspension.reason(inError: code) == "Forbidden")
+        let free = Data(#"{"type":"error","error":{"type":"permission_error","message":"OAuth authentication is currently not allowed for this organization.","details":{"error_code":"oauth_not_allowed_for_organization"}}}"#.utf8)
+        #expect(Suspension.reason(inError: free) == nil)
+        #expect(ClaudeWeb.failure(403, suspended) == .suspended("Your account has been suspended."))
+        #expect(ClaudeWeb.failure(403, free) == .signedOut)
+    }
+
+    /// A workspace claude.ai blocked for anything but KYC is told, with its words.
+    @Test func organizationsTellABlock() {
+        let list: [[String: Any]] = [
+            ["uuid": "kyc", "capabilities": ["chat"], "api_disabled_reason": "kyc_pending",
+             "access_block": ["reason": "kyc_pending", "message": "Verify your identity to keep using Claude."]],
+            ["uuid": "ban", "capabilities": ["chat", "claude_max"], "access_block": ["reason": "account_suspended", "message": "Your account was suspended."]],
+            ["uuid": "off", "capabilities": ["chat", "claude_max"], "api_disabled_reason": "account_suspended"],
+            ["uuid": "ok", "capabilities": ["chat", "claude_max"], "access_block": NSNull(), "api_disabled_reason": NSNull()],
+        ]
+        let found = ClaudeWeb.organizations(list)
+        #expect(found.awaitingKYC == ["kyc"])
+        #expect(found.blocked == ["ban": "Your account was suspended.", "off": "account suspended"])
+    }
+
+    /// Banned by hand or suspended, an account leaves rotation in every workspace.
+    @Test func aBannedAccountIsLeftOut() {
+        var banned = Account(profile: Profile(accountID: "a", organizationID: "o", name: "A", email: "a@example.com", plan: "Max"))
+        banned.markedBanned = true
+        var suspended = Account(profile: Profile(accountID: "b", organizationID: "p", name: "B", email: "b@example.com", plan: "Max"))
+        suspended.orgs = [Org(id: "p", name: "", kind: .personal), Org(id: "t", name: "Studio", kind: .team)]
+        suspended.suspended = Suspension(reason: "x", since: .now)
+        let fine = Account(profile: Profile(accountID: "c", organizationID: "q", name: "C", email: "c@example.com", plan: "Max"))
+        var st = SwitcherState()
+        st.accounts = [banned, suspended, fine]
+        #expect(st.seats.map(\.excluded) == [true, true, true, false])
+        #expect(st.leftOut(banned) && st.leftOut(suspended) && !st.leftOut(fine))
+    }
+}
+
 @Suite struct WeeklyOnlyTests {
     /// An answer with a week and no 5-hour window is an account with only the
     /// weekly limit; usage saved before the switcher looked for it reads as unknown.

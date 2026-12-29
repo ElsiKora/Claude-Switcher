@@ -65,6 +65,13 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
              switchTo: nil)
     }
 
+    /// claude.ai suspended an account.
+    func suspended(_ account: Account, reason: String) {
+        guard AppModel.shared.state.notify else { return }
+        post("suspended-\(account.id)", title: String(localized: "claude.ai suspended \(account.displayName)"),
+             body: String(localized: "\(reason) Automatic switching leaves it out."), switchTo: nil)
+    }
+
     /// The signed-in account is nearly full and no account has room to move to.
     func noRoom(_ stuck: Policy.NoRoom, text: String) {
         guard AppModel.shared.state.notify else { return }

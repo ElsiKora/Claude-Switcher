@@ -74,12 +74,15 @@ public enum APIError: LocalizedError, Equatable {
     case signedOut
     case rateLimited(retryAfter: TimeInterval?)
     case status(Int)
+    /// claude.ai or api.anthropic.com says the account is suspended or disabled, in these words.
+    case suspended(String)
 
     public var errorDescription: String? {
         switch self {
         case .signedOut: String(localized: "The sign-in has expired. Sign in again.")
         case .rateLimited: String(localized: "Anthropic asked to wait before checking usage again.")
         case let .status(code): String(localized: "api.anthropic.com answered \(code).")
+        case let .suspended(reason): String(localized: "Suspended: \(reason)")
         }
     }
 }
@@ -180,7 +183,9 @@ public struct AnthropicAPI: Sendable {
         switch http?.statusCode ?? 0 {
         case 200:
             return try JSONDecoder().decode(T.self, from: data)
-        case 401:
+        case 401, 403:
+            if let reason = Suspension.reason(inError: data) { throw APIError.suspended(reason) }
+            if http?.statusCode == 403 { throw APIError.status(403) }
             throw APIError.signedOut
         case 429:
             throw APIError.rateLimited(retryAfter: http?.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init))

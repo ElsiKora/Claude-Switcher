@@ -1,5 +1,40 @@
 public import Foundation
 
+/// claude.ai has suspended or disabled an account or one of its workspaces.
+public struct Suspension: Codable, Sendable, Equatable {
+    /// What claude.ai said, in its own words when it gave any.
+    public var reason: String
+    public var since: Date
+
+    public init(reason: String, since: Date) {
+        self.reason = reason
+        self.since = since
+    }
+
+    /// Words of claude.ai's and api.anthropic.com's answers to a suspended or disabled account.
+    static let words = ["suspend", "banned", "terminat", "deactivat", "violat", "account_disabled", "account disabled",
+                        "account has been disabled", "disabled account", "account_blocked", "account is blocked"]
+
+    /// Whether `text` says the account is suspended.
+    public static func says(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return words.contains(where: lower.contains)
+    }
+
+    /// claude.ai's words for a suspension in an error answer, nil for any other error.
+    public static func reason(inError body: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+            let text = String(decoding: body.prefix(2000), as: UTF8.self)
+            return says(text) ? String(localized: "claude.ai suspended this account.") : nil
+        }
+        let error = json["error"] as? [String: Any] ?? json
+        let details = error["details"] as? [String: Any]
+        let parts = [error["message"], error["type"], details?["error_code"], json["detail"]].compactMap { $0 as? String }
+        guard parts.contains(where: says) else { return nil }
+        return (error["message"] as? String) ?? String(localized: "claude.ai suspended this account.")
+    }
+}
+
 /// An account's own plan on claude.ai: until when it is paid and whether
 /// it renews, as claude.ai's Billing settings read it.
 public struct Subscription: Codable, Sendable, Equatable {

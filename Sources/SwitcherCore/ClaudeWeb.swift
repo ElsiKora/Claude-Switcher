@@ -62,7 +62,8 @@ public struct ClaudeWeb: Sendable {
     }
 
     static func failure(_ status: Int, _ data: Data) -> APIError {
-        status == 401 || status == 403 ? .signedOut : .status(status)
+        if status == 401 || status == 403, let reason = Suspension.reason(inError: data) { return .suspended(reason) }
+        return status == 401 || status == 403 ? .signedOut : .status(status)
     }
 
     public func send(_ method: String, _ path: String, body: Data?) async throws -> (status: Int, body: Data) {
@@ -116,6 +117,9 @@ public struct ClaudeWeb: Sendable {
         /// The workspaces claude.ai keeps turned off until the account
         /// verifies its identity (KYC), whatever their plan.
         public var awaitingKYC: [String]
+        /// The workspaces claude.ai has blocked or suspended for another reason
+        /// than KYC, with its words for it.
+        public var blocked: [String: String] = [:]
     }
 
     public func organizations() async throws -> Organizations {
@@ -127,7 +131,14 @@ public struct ClaudeWeb: Sendable {
         for o in list {
             guard let id = o["uuid"] as? String else { continue }
             // claude.ai turns a workspace's API off with this reason until the identity is verified.
-            if o["api_disabled_reason"] as? String == "kyc_pending" { found.awaitingKYC.append(id) }
+            let disabled = o["api_disabled_reason"] as? String
+            if disabled == "kyc_pending" { found.awaitingKYC.append(id) }
+            if let block = o["access_block"] as? [String: Any], block["reason"] as? String != "kyc_pending" {
+                found.blocked[id] = (block["message"] as? String) ?? (block["title"] as? String) ?? (block["reason"] as? String)
+                    ?? String(localized: "claude.ai blocked this account.")
+            } else if let disabled, Suspension.says(disabled) {
+                found.blocked[id] = disabled.replacing("_", with: " ")
+            }
             let capabilities = o["capabilities"] as? [String] ?? []
             guard capabilities.contains("chat"), !Set(capabilities).isDisjoint(with: ["claude_pro", "claude_max", "raven"]) else { continue }
             let raven = o["raven_type"] as? String

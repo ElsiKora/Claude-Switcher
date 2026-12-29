@@ -323,7 +323,8 @@ final class AppModel {
         }
         // A workspace claude.ai keeps turned off until KYC has no usage to read:
         // api.anthropic.com only answers 403 there.
-        for a in state.accounts where hasSignIn(a) {
+        // A banned account is not asked for usage; a suspended one is checked with its workspaces below.
+        for a in state.accounts where hasSignIn(a) && !a.isBanned {
             if let orgs = a.orgs, orgs.count > 1 {
                 for o in orgs where a.kycPending?.contains(o.id) != true {
                     let job = Job(id: a.id, isNew: false, org: o.id)
@@ -393,6 +394,8 @@ final class AppModel {
                 let wait = after ?? min(Policy.activeEvery * pow(2, Double(n - 1)), Policy.maxBackoff)
                 backoff[job.key] = .now.addingTimeInterval(wait)
                 log.info("usage \(job.key.prefix(8)): rate limited, next try in \(wait)s")
+            } catch let APIError.suspended(reason) {
+                suspend(job.id, reason)
             } catch APIError.signedOut {
                 setProblem(job.id, org: job.org, String(localized: "Signed out. Sign in again."))
                 state.update(job.id) { $0.signedOut = true }
@@ -406,7 +409,8 @@ final class AppModel {
         }
         // An account read no usage for still has its workspaces read every half
         // hour: that is how the switcher learns claude.ai's KYC is done.
-        for a in state.accounts where a.asksForKYC && hasSignIn(a) && !jobs.contains(where: { $0.id == a.id }) {
+        for a in state.accounts where (a.asksForKYC || a.suspended != nil) && a.markedBanned != true && hasSignIn(a)
+            && !jobs.contains(where: { $0.id == a.id }) {
             await refreshProfile(a.id, token: nil)
             syncing.remove(a.id)
         }
@@ -683,8 +687,23 @@ final class AppModel {
         }
         let store = cookieStore(for: account)
         let ua = AppInfo.webUserAgent
-        guard let found = try? await Task.detached(operation: { try await ClaudeWeb(cookieStore: store, userAgent: ua).organizations() }).value
-        else { return }
+        let found: ClaudeWeb.Organizations
+        do {
+            found = try await Task.detached(operation: { try await ClaudeWeb(cookieStore: store, userAgent: ua).organizations() }).value
+        } catch let APIError.suspended(reason) {
+            return suspend(id, reason)
+        } catch {
+            return
+        }
+        // Blocked in the workspace it opens, or in every one it has: claude.ai suspended the account.
+        let ids = account.orgIDs
+        if let reason = found.blocked[account.org] ?? (ids.allSatisfy { found.blocked[$0] != nil } ? found.blocked[ids[0]] : nil) {
+            suspend(id, reason)
+        } else if account.suspended != nil {
+            state.update(id) { $0.suspended = nil; $0.problem = nil }
+            backoff[id] = nil
+            record(String(localized: "claude.ai no longer suspends \(account.displayName). It is back in rotation."))
+        }
         let orgs = found.withClaudeCode
         state.update(id) { a in
             a.kycPending = found.awaitingKYC.isEmpty ? nil : found.awaitingKYC
@@ -714,6 +733,33 @@ final class AppModel {
             break
         }
         await refreshPlans(id)
+    }
+
+    /// claude.ai suspended the account: it leaves rotation, and its usage is no
+    /// longer read; its workspaces are checked every half hour.
+    private func suspend(_ id: String, _ reason: String) {
+        guard let account = state.account(id) else { return }
+        let first = account.suspended == nil
+        state.update(id) { a in
+            if a.suspended == nil { a.suspended = Suspension(reason: reason, since: now) } else { a.suspended?.reason = reason }
+            a.problem = String(localized: "Suspended by claude.ai")
+            a.signedOut = nil
+        }
+        backoff[id] = now.addingTimeInterval(30 * 60)
+        if first {
+            record(String(localized: "claude.ai suspended \(account.displayName): \(reason) Automatic switching leaves it out."), isError: true)
+            notifier.suspended(account, reason: reason)
+        }
+    }
+
+    /// Marks an account banned by hand, or takes the mark off. A banned account
+    /// is never rotated to and its usage is not read.
+    func setBanned(_ account: Account, _ banned: Bool) {
+        state.update(account.id) { $0.markedBanned = banned ? true : nil }
+        if !banned { backoff[account.id] = nil }
+        save()
+        record(banned ? String(localized: "Marked \(account.displayName) banned. Automatic switching leaves it out.")
+               : String(localized: "\(account.displayName) is no longer marked banned."))
     }
 
     /// Name, email and plan, with Claude's token or from the account's claude.ai session.
@@ -1366,9 +1412,9 @@ final class AppModel {
         do { try engine.store.save(state) } catch { log.error("save state: \(error.localizedDescription)") }
     }
 
-    private func record(_ text: String) {
+    private func record(_ text: String, isError: Bool = false) {
         log.notice("\(text, privacy: .public)")
-        add(Activity(date: .now, text: text, isError: false))
+        add(Activity(date: .now, text: text, isError: isError))
     }
 
     /// The journal is kept on disk, so it outlives a restart of this app.

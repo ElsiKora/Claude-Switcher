@@ -10,6 +10,10 @@ public struct Account: Codable, Sendable, Identifiable, Equatable {
     public var usage: Usage?
     /// Why usage cannot be read, e.g. the saved sign-in has expired.
     public var problem: String?
+    /// Marked banned by hand: left out of switching, its usage not read.
+    public var markedBanned: Bool?
+    /// claude.ai suspended or disabled the account: left out of switching.
+    public var suspended: Suspension?
     /// claude.ai ended the saved sign-in: the account needs a new one.
     public var signedOut: Bool?
     /// The workspaces of an account that has more than one with Claude
@@ -40,6 +44,9 @@ public struct Account: Codable, Sendable, Identifiable, Equatable {
     /// Whether claude.ai keeps the workspace Claude has open turned off until
     /// the account verifies its identity.
     public var awaitsKYC: Bool { kycPending?.contains(org) == true }
+
+    /// Banned by hand, or suspended by claude.ai: never rotated to.
+    public var isBanned: Bool { markedBanned == true || suspended != nil }
 
     /// Whether claude.ai asks the account to verify its identity, in any of its workspaces.
     public var asksForKYC: Bool { !(kycPending ?? []).isEmpty }
@@ -143,11 +150,11 @@ extension SwitcherState {
         accounts.flatMap { a -> [Seat] in
             guard let orgs = a.orgs, orgs.count > 1 else {
                 return [Seat(account: a, orgID: a.org, org: nil, usage: a.usage, problem: a.problem,
-                             excluded: (excludeEnterprise && a.isEnterprise) || a.awaitsKYC, subscription: plans[a.org])]
+                             excluded: (excludeEnterprise && a.isEnterprise) || a.awaitsKYC || a.isBanned, subscription: plans[a.org])]
             }
             return orgs.map { Seat(account: a, orgID: $0.id, org: $0, usage: $0.usage, problem: $0.problem ?? a.problem,
                                    excluded: $0.excluded || (excludeEnterprise && $0.kind == .enterprise)
-                                       || a.kycPending?.contains($0.id) == true,
+                                       || a.kycPending?.contains($0.id) == true || a.isBanned,
                                    subscription: plans[$0.id]) }
         }
     }
